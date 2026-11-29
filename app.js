@@ -1,0 +1,1695 @@
+/* Say Cheese — For someone you like to please
+ * Client-side photo editor. Vanilla JS, no third-party libraries.
+ */
+'use strict';
+
+const APP_VERSION = '0.1.0';
+const $ = (id) => document.getElementById(id);
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const clone = (o) => JSON.parse(JSON.stringify(o));
+const pad = (n, l = 2) => String(n).padStart(l, '0');
+
+/* =========================================================
+ * Settings
+ * ======================================================= */
+const DEFAULT_SETTINGS = {
+  undo: 30, preview: 1600, format: 'jpg', quality: 92,
+  keepMeta: true, zip: true, sessions: 3, pinned: false
+};
+let settings = Object.assign({}, DEFAULT_SETTINGS);
+try { Object.assign(settings, JSON.parse(localStorage.getItem('cheese-settings') || '{}')); } catch (e) { /* ignore */ }
+function saveSettings() {
+  try { localStorage.setItem('cheese-settings', JSON.stringify(settings)); } catch (e) { /* ignore */ }
+}
+
+/* =========================================================
+ * Theme, menu, fullscreen, modals, toast
+ * ======================================================= */
+const root = document.documentElement;
+function setTheme(t) {
+  root.setAttribute('data-theme', t);
+  try { localStorage.setItem('cheese-theme', t); } catch (e) { /* ignore */ }
+  $('themeToggle').textContent = t === 'dark' ? 'Light mode' : 'Dark mode';
+  document.querySelector('meta[name=theme-color]').content = t === 'dark' ? '#131313' : '#f4f4f2';
+  Ruler.redrawAll();
+}
+
+const menu = $('menu');
+$('menuBtn').addEventListener('click', (e) => {
+  e.stopPropagation();
+  menu.style.display = menu.style.display === 'none' ? 'block' : 'none';
+});
+document.addEventListener('click', (e) => {
+  if (!e.target.closest('.menu-wrap')) menu.style.display = 'none';
+});
+$('themeToggle').addEventListener('click', () => {
+  menu.style.display = 'none';
+  setTheme(root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
+});
+$('openSettings').addEventListener('click', () => { menu.style.display = 'none'; openSettings(); });
+$('openAbout').addEventListener('click', () => { menu.style.display = 'none'; openModal('aboutModal'); });
+
+$('fullscreenBtn').addEventListener('click', () => {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else if (root.requestFullscreen) root.requestFullscreen().catch(() => {});
+});
+document.addEventListener('fullscreenchange', () => {
+  $('fullscreenBtn').classList.toggle('active', !!document.fullscreenElement);
+});
+
+function openModal(id) { $(id).hidden = false; }
+function closeModal(id) { $(id).hidden = true; }
+document.querySelectorAll('.modal-bg').forEach((bg) => {
+  bg.addEventListener('click', (e) => {
+    if (e.target === bg || e.target.closest('[data-close]')) {
+      bg.hidden = true;
+      if (bg.id === 'settingsModal') applySettingsForm();
+    }
+  });
+});
+
+let toastTimer = null;
+function toast(msg, ms = 2600) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, ms);
+}
+
+function segment(el, attr, onChange) {
+  el.addEventListener('click', (e) => {
+    const b = e.target.closest('.seg-btn');
+    if (!b) return;
+    el.querySelectorAll('.seg-btn').forEach((x) => x.classList.toggle('active', x === b));
+    onChange(b.dataset[attr]);
+  });
+}
+function setSegment(el, attr, value) {
+  el.querySelectorAll('.seg-btn').forEach((x) => x.classList.toggle('active', x.dataset[attr] === value));
+}
+
+/* =========================================================
+ * EXIF: read camera info, extract + patch the APP1 segment
+ * ======================================================= */
+const Exif = {
+  async segment(file) {
+    if (!/jpe?g$/i.test(file.type) && !/\.jpe?g$/i.test(file.name || '')) return null;
+    try {
+      const head = new DataView(await file.slice(0, 262144).arrayBuffer());
+      if (head.byteLength < 4 || head.getUint16(0) !== 0xFFD8) return null;
+      let off = 2;
+      while (off < head.byteLength - 4) {
+        const marker = head.getUint16(off);
+        if ((marker & 0xFF00) !== 0xFF00 || marker === 0xFFDA) break;
+        const len = head.getUint16(off + 2);
+        if (marker === 0xFFE1 && head.getUint32(off + 4) === 0x45786966) { // "Exif"
+          return new Uint8Array(await file.slice(off, off + 2 + len).arrayBuffer());
+        }
+        off += 2 + len;
+      }
+    } catch (e) { /* ignore */ }
+    return null;
+  },
+
+  // Returns { tiff, little, ifds: { ifd0, exif, gps } } where each ifd maps tag -> entry offset
+  struct(seg) {
+    const v = new DataView(seg.buffer, seg.byteOffset, seg.byteLength);
+    const tiff = 10;
+    const little = v.getUint16(tiff) === 0x4949;
+    const u16 = (o) => v.getUint16(o, little);
+    const u32 = (o) => v.getUint32(o, little);
+    if (u16(tiff + 2) !== 42) return null;
+    const readIfd = (start) => {
+      const map = {};
+      if (start <= 0 || start + 2 > v.byteLength) return { map, end: -1 };
+      const n = u16(start);
+      for (let i = 0; i < n; i++) {
+        const e = start + 2 + i * 12;
+        if (e + 12 > v.byteLength) break;
+        map[u16(e)] = e;
+      }
+      return { map, end: start + 2 + n * 12 };
+    };
+    const ifd0 = readIfd(tiff + u32(tiff + 4));
+    const exif = ifd0.map[0x8769] ? readIfd(tiff + u32(ifd0.map[0x8769] + 8)) : { map: {} };
+    const gps = ifd0.map[0x8825] ? readIfd(tiff + u32(ifd0.map[0x8825] + 8)) : { map: {} };
+    return { v, tiff, little, u16, u32, ifd0, exif, gps };
+  },
+
+  value(s, e) {
+    if (e == null) return null;
+    const { v, tiff, little, u16, u32 } = s;
+    const type = u16(e + 2), count = u32(e + 4);
+    const size = { 1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 7: 1, 9: 4, 10: 8, 11: 4, 12: 8 }[type] || 1;
+    let p = size * count <= 4 ? e + 8 : tiff + u32(e + 8);
+    if (p + size * count > v.byteLength) return null;
+    const one = (q) => {
+      switch (type) {
+        case 3: return v.getUint16(q, little);
+        case 4: return v.getUint32(q, little);
+        case 9: return v.getInt32(q, little);
+        case 5: { const d = v.getUint32(q + 4, little); return d ? v.getUint32(q, little) / d : 0; }
+        case 10: { const d = v.getInt32(q + 4, little); return d ? v.getInt32(q, little) / d : 0; }
+        case 11: return v.getFloat32(q, little);
+        case 12: return v.getFloat64(q, little);
+        default: return v.getUint8(q);
+      }
+    };
+    if (type === 2) {
+      let str = '';
+      for (let i = 0; i < count; i++) { const c = v.getUint8(p + i); if (!c) break; str += String.fromCharCode(c); }
+      return str.trim();
+    }
+    if (count === 1) return one(p);
+    const out = [];
+    for (let i = 0; i < Math.min(count, 16); i++) out.push(one(p + i * size));
+    return out;
+  },
+
+  info(seg) {
+    const s = seg && this.struct(seg);
+    if (!s) return null;
+    const g0 = (t) => this.value(s, s.ifd0.map[t]);
+    const ge = (t) => this.value(s, s.exif.map[t]);
+    const gg = (t) => this.value(s, s.gps.map[t]);
+    const info = {
+      make: g0(0x010F), model: g0(0x0110), software: g0(0x0131),
+      date: ge(0x9003) || g0(0x0132),
+      exposure: ge(0x829A), fnumber: ge(0x829D), iso: ge(0x8827),
+      bias: ge(0x9204), flash: ge(0x9209), focal: ge(0x920A),
+      wb: ge(0xA403), focal35: ge(0xA405), lens: ge(0xA434)
+    };
+    if (Array.isArray(info.iso)) info.iso = info.iso[0];
+    const lat = gg(2), lon = gg(4);
+    if (Array.isArray(lat) && Array.isArray(lon)) {
+      const dms = (a) => a[0] + (a[1] || 0) / 60 + (a[2] || 0) / 3600;
+      let la = dms(lat), lo = dms(lon);
+      if (gg(1) === 'S') la = -la;
+      if (gg(3) === 'W') lo = -lo;
+      if (la || lo) info.gps = { lat: la, lon: lo };
+    }
+    return info;
+  },
+
+  parseDate(str) {
+    const m = str && str.match(/(\d{4}):(\d{2}):(\d{2}) (\d{2}):(\d{2}):(\d{2})/);
+    return m ? new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) : null;
+  },
+
+  // Copy of the segment with orientation = 1 (pixels are already upright),
+  // the embedded thumbnail dropped (it would show the unedited photo) and
+  // the pixel dimensions updated to the exported size.
+  patch(seg, w, h) {
+    const out = new Uint8Array(seg);
+    const s = this.struct(out);
+    if (!s) return out;
+    const { v, little, u16 } = s;
+    const setNum = (e, val) => {
+      if (e == null) return;
+      const type = u16(e + 2);
+      if (type === 3 && val <= 65535) v.setUint16(e + 8, val, little);
+      else if (type === 4) v.setUint32(e + 8, val, little);
+    };
+    setNum(s.ifd0.map[0x0112], 1);
+    if (s.ifd0.end > 0 && s.ifd0.end + 4 <= v.byteLength) v.setUint32(s.ifd0.end, 0, little);
+    setNum(s.exif.map[0xA002], w);
+    setNum(s.exif.map[0xA003], h);
+    return out;
+  },
+
+  async insert(blob, seg) {
+    const buf = new Uint8Array(await blob.arrayBuffer());
+    if (buf[0] !== 0xFF || buf[1] !== 0xD8) return blob;
+    const out = new Uint8Array(buf.length + seg.length);
+    out.set(buf.subarray(0, 2), 0);
+    out.set(seg, 2);
+    out.set(buf.subarray(2), 2 + seg.length);
+    return new Blob([out], { type: 'image/jpeg' });
+  }
+};
+
+/* =========================================================
+ * ZIP writer (store only — photos are already compressed)
+ * ======================================================= */
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1;
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+function crc32(data) {
+  let c = 0xFFFFFFFF;
+  for (let i = 0; i < data.length; i++) c = CRC_TABLE[(c ^ data[i]) & 0xFF] ^ (c >>> 8);
+  return (c ^ 0xFFFFFFFF) >>> 0;
+}
+function makeZip(files) {
+  const enc = new TextEncoder();
+  const parts = [], central = [];
+  let offset = 0;
+  for (const f of files) {
+    const name = enc.encode(f.name);
+    const d = f.date || new Date();
+    const time = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1);
+    const date = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
+    const crc = crc32(f.data), size = f.data.length;
+    const lh = new DataView(new ArrayBuffer(30));
+    lh.setUint32(0, 0x04034b50, true); lh.setUint16(4, 20, true); lh.setUint16(6, 0x0800, true);
+    lh.setUint16(8, 0, true); lh.setUint16(10, time, true); lh.setUint16(12, date, true);
+    lh.setUint32(14, crc, true); lh.setUint32(18, size, true); lh.setUint32(22, size, true);
+    lh.setUint16(26, name.length, true); lh.setUint16(28, 0, true);
+    parts.push(lh.buffer, name, f.data);
+    const ch = new DataView(new ArrayBuffer(46));
+    ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true);
+    ch.setUint16(8, 0x0800, true); ch.setUint16(10, 0, true); ch.setUint16(12, time, true);
+    ch.setUint16(14, date, true); ch.setUint32(16, crc, true); ch.setUint32(20, size, true);
+    ch.setUint32(24, size, true); ch.setUint16(28, name.length, true);
+    ch.setUint32(42, offset, true);
+    central.push(ch.buffer, name);
+    offset += 30 + name.length + size;
+  }
+  const cdSize = central.reduce((a, p) => a + (p.byteLength || p.length), 0);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true);
+  end.setUint16(8, files.length, true); end.setUint16(10, files.length, true);
+  end.setUint32(12, cdSize, true); end.setUint32(16, offset, true);
+  return new Blob([...parts, ...central, end.buffer], { type: 'application/zip' });
+}
+
+/* =========================================================
+ * IndexedDB — last sessions (original files + edits)
+ * ======================================================= */
+const DB = {
+  db: null,
+  open() {
+    if (this.db) return Promise.resolve(this.db);
+    return new Promise((res, rej) => {
+      const r = indexedDB.open('say-cheese', 1);
+      r.onupgradeneeded = () => {
+        r.result.createObjectStore('sessions', { keyPath: 'id' });
+        r.result.createObjectStore('files', { keyPath: 'uid' });
+      };
+      r.onsuccess = () => { this.db = r.result; res(this.db); };
+      r.onerror = () => rej(r.error);
+    });
+  },
+  async tx(store, mode, fn) {
+    const db = await this.open();
+    return new Promise((res, rej) => {
+      const t = db.transaction(store, mode);
+      const req = fn(t.objectStore(store));
+      t.oncomplete = () => res(req && req.result);
+      t.onerror = () => rej(t.error);
+    });
+  },
+  put(store, val) { return this.tx(store, 'readwrite', (s) => s.put(val)); },
+  get(store, key) { return this.tx(store, 'readonly', (s) => s.get(key)); },
+  del(store, key) { return this.tx(store, 'readwrite', (s) => s.delete(key)); },
+  all(store) { return this.tx(store, 'readonly', (s) => s.getAll()); }
+};
+
+/* =========================================================
+ * Adjustments & filters
+ * ======================================================= */
+const TOOLS = [
+  { k: 'exposure', n: 'Exposure', min: -100, max: 100 },
+  { k: 'contrast', n: 'Contrast', min: -100, max: 100 },
+  { k: 'highlights', n: 'Highlights', min: -100, max: 100 },
+  { k: 'shadows', n: 'Shadows', min: -100, max: 100 },
+  { k: 'saturation', n: 'Saturation', min: -100, max: 100 },
+  { k: 'vibrance', n: 'Vibrance', min: -100, max: 100 },
+  { k: 'temperature', n: 'Temperature', min: -100, max: 100 },
+  { k: 'tint', n: 'Tint', min: -100, max: 100 },
+  { k: 'fade', n: 'Fade', min: 0, max: 100 },
+  { k: 'sharpness', n: 'Sharpness', min: 0, max: 100 },
+  { k: 'vignette', n: 'Vignette', min: -100, max: 100 }
+];
+const RANGE = Object.fromEntries(TOOLS.map((t) => [t.k, [t.min, t.max]]));
+
+// Filter recipes: values add on top of the user's adjustments, scaled by strength.
+// mono/sepia 0–100; split toning = [hue°, amount 0–100] for shadows / highlights.
+const FILTERS = [
+  { id: 'none', name: 'Original', p: {} },
+  { id: 'vivid', name: 'Vivid', p: { vibrance: 35, saturation: 10, contrast: 15 } },
+  { id: 'punch', name: 'Punch', p: { contrast: 30, highlights: -20, shadows: 20, saturation: 15, sharpness: 15 } },
+  { id: 'warm', name: 'Warm', p: { temperature: 25, vibrance: 10 } },
+  { id: 'golden', name: 'Golden', p: { temperature: 30, tint: 8, highlights: -10, vignette: 15, splitHi: [45, 25] } },
+  { id: 'cool', name: 'Cool', p: { temperature: -25, tint: 5, contrast: 5 } },
+  { id: 'matte', name: 'Matte', p: { fade: 30, contrast: -15, saturation: -10 } },
+  { id: 'vintage', name: 'Vintage', p: { temperature: 15, fade: 25, saturation: -20, splitSh: [190, 30], splitHi: [40, 25] } },
+  { id: 'cinema', name: 'Cinema', p: { contrast: 20, saturation: -10, splitSh: [195, 45], splitHi: [32, 35], vignette: 20 } },
+  { id: 'mono', name: 'Mono', p: { mono: 100, contrast: 15 } },
+  { id: 'noir', name: 'Noir', p: { mono: 100, contrast: 40, shadows: -20, vignette: 25 } },
+  { id: 'sepia', name: 'Sepia', p: { sepia: 85, fade: 10, contrast: -5 } }
+];
+
+const defaultEdits = () => ({
+  adj: Object.fromEntries(TOOLS.map((t) => [t.k, 0])),
+  filter: { id: 'none', strength: 100 },
+  geo: { rot: 0, flipH: false, flipV: false, angle: 0, crop: null, aspect: 'free' }
+});
+
+let ownFilters = [];
+try { ownFilters = JSON.parse(localStorage.getItem('cheese-filters') || '[]'); } catch (e) { ownFilters = []; }
+function saveOwnFilters() { try { localStorage.setItem('cheese-filters', JSON.stringify(ownFilters)); } catch (e) { /* ignore */ } }
+const findFilter = (id) => FILTERS.find((f) => f.id === id) || ownFilters.find((f) => f.id === id) || FILTERS[0];
+
+// Merge user adjustments + filter recipe into one flat parameter set
+function effectiveParams(edits) {
+  const f = findFilter(edits.filter.id).p;
+  const s = edits.filter.strength / 100;
+  const p = {};
+  for (const t of TOOLS) p[t.k] = clamp(edits.adj[t.k] + (f[t.k] || 0) * s, t.min, t.max);
+  p.mono = clamp((f.mono || 0) * s, 0, 100);
+  p.sepia = clamp((f.sepia || 0) * s, 0, 100);
+  p.splitSh = f.splitSh ? [f.splitSh[0], f.splitSh[1] * s] : null;
+  p.splitHi = f.splitHi ? [f.splitHi[0], f.splitHi[1] * s] : null;
+  return p;
+}
+// Flatten the current look into a filter recipe (for "save as filter")
+function lookAsRecipe(edits) {
+  const p = effectiveParams(edits);
+  const r = {};
+  for (const t of TOOLS) if (Math.round(p[t.k])) r[t.k] = Math.round(p[t.k]);
+  if (p.mono) r.mono = Math.round(p.mono);
+  if (p.sepia) r.sepia = Math.round(p.sepia);
+  if (p.splitSh && p.splitSh[1]) r.splitSh = [p.splitSh[0], Math.round(p.splitSh[1])];
+  if (p.splitHi && p.splitHi[1]) r.splitHi = [p.splitHi[0], Math.round(p.splitHi[1])];
+  return r;
+}
+
+/* =========================================================
+ * Pixel engine
+ * ======================================================= */
+const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+function hueRGB(h) {
+  const f = (n) => { const k = (n + h / 30) % 12; return 0.5 - 0.5 * Math.max(-1, Math.min(k - 3, 9 - k, 1)); };
+  return [f(0), f(8), f(4)];
+}
+
+let lutCache = { key: '', lut: null };
+function toneLUT(p) {
+  const key = [p.exposure, p.contrast, p.highlights, p.shadows, p.fade].join(',');
+  if (lutCache.key === key) return lutCache.lut;
+  const lut = new Float32Array(1024);
+  const m = Math.pow(2, (p.exposure / 100) * 1.5);
+  const k = p.contrast / 100, fd = p.fade / 100;
+  for (let i = 0; i < 1024; i++) {
+    let L = i / 1023;
+    L = (L * m) / (1 + (m - 1) * L);                          // exposure, keeps black & white points
+    L += (p.shadows / 100) * 0.25 * L * (1 - L) * (1 - L) * 6.75;    // shadows bump (peak at 1/3)
+    L += (p.highlights / 100) * 0.25 * L * L * (1 - L) * 6.75;       // highlights bump (peak at 2/3)
+    L = clamp(L, 0, 1);
+    if (k >= 0) { const S = L < 0.5 ? 2 * L * L : 1 - 2 * (1 - L) * (1 - L); L += (S - L) * k; }
+    else L = 0.5 + (L - 0.5) * (1 + k * 0.7);
+    L = fd * 0.15 + L * (1 - fd * 0.22);                       // fade: lift blacks, soften whites
+    lut[i] = clamp(L, 0, 1);
+  }
+  lutCache = { key, lut };
+  return lut;
+}
+
+// src/dst: Uint8ClampedArray RGBA, same size. sharpScale ~ preview/full ratio.
+function processPixels(src, dst, w, h, p, sharpScale = 1) {
+  const lut = toneLUT(p);
+  const t = p.temperature / 100, ti = p.tint / 100;
+  const rM = (1 + 0.2 * t) * (1 + 0.04 * ti), gM = 1 - 0.12 * ti, bM = (1 - 0.2 * t) * (1 + 0.04 * ti);
+  const satF = 1 + p.saturation / 100, vib = p.vibrance / 100;
+  const mono = p.mono / 100, sepia = p.sepia / 100;
+  let shC = null, hiC = null;
+  if (p.splitSh && p.splitSh[1]) { const c = hueRGB(p.splitSh[0]); const a = p.splitSh[1] / 100 * 0.3; shC = [(c[0] - 0.5) * a, (c[1] - 0.5) * a, (c[2] - 0.5) * a]; }
+  if (p.splitHi && p.splitHi[1]) { const c = hueRGB(p.splitHi[0]); const a = p.splitHi[1] / 100 * 0.25; hiC = [(c[0] - 0.5) * a, (c[1] - 0.5) * a, (c[2] - 0.5) * a]; }
+  const vig = p.vignette / 100;
+  const cx = (w - 1) / 2 || 1, cy = (h - 1) / 2 || 1;
+  const inv = 1 / 255;
+  let i = 0;
+  for (let y = 0; y < h; y++) {
+    const dy = (y - cy) / cy, dy2 = dy * dy;
+    for (let x = 0; x < w; x++, i += 4) {
+      let r = src[i] * inv * rM, g = src[i + 1] * inv * gM, b = src[i + 2] * inv * bM;
+      const L = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      let NL;
+      if (L >= 1) NL = lut[1023];
+      else if (L <= 0) NL = lut[0];
+      else { const fi = L * 1023, li = fi | 0; NL = lut[li] + (lut[li + 1] - lut[li]) * (fi - li); }
+      if (L > 0.002) { const q = NL / L; r *= q; g *= q; b *= q; } else { r = g = b = NL; }
+      let mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+      let mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+      let sc = mx - mn; if (sc > 1) sc = 1;
+      const f = satF * (1 + vib * (1 - sc));
+      if (f !== 1) { r = NL + (r - NL) * f; g = NL + (g - NL) * f; b = NL + (b - NL) * f; }
+      if (mono) { r += (NL - r) * mono; g += (NL - g) * mono; b += (NL - b) * mono; }
+      if (sepia) {
+        r += (NL * 1.0 + 0.07 - r) * sepia; g += (NL * 0.87 + 0.03 - g) * sepia; b += (NL * 0.62 - b) * sepia;
+      }
+      if (shC) { const ws = (1 - NL) * (1 - NL); r += shC[0] * ws; g += shC[1] * ws; b += shC[2] * ws; }
+      if (hiC) { const wh = NL * NL; r += hiC[0] * wh; g += hiC[1] * wh; b += hiC[2] * wh; }
+      if (vig) {
+        const dx = (x - cx) / cx;
+        const wv = smooth(0.45, 1.0, Math.sqrt(dx * dx + dy2) * 0.7071);
+        if (wv) {
+          if (vig > 0) { const k = 1 - vig * 0.7 * wv; r *= k; g *= k; b *= k; }
+          else { const k = -vig * 0.6 * wv; r += (1 - r) * k; g += (1 - g) * k; b += (1 - b) * k; }
+        }
+      }
+      dst[i] = r * 255; dst[i + 1] = g * 255; dst[i + 2] = b * 255; dst[i + 3] = src[i + 3];
+    }
+  }
+  if (p.sharpness > 0 && w > 2 && h > 2) {
+    const amt = (p.sharpness / 100) * 1.6 * clamp(sharpScale, 0.35, 1);
+    const c = dst.slice();
+    const row = w * 4;
+    for (let y = 1; y < h - 1; y++) {
+      for (let x = 1, j = y * row + 4; x < w - 1; x++, j += 4) {
+        for (let ch = 0; ch < 3; ch++) {
+          const k = j + ch;
+          const v = c[k];
+          dst[k] = v + amt * (v - (c[k - 4] + c[k + 4] + c[k - row] + c[k + row]) * 0.25);
+        }
+      }
+    }
+  }
+}
+
+/* =========================================================
+ * Geometry: 90° rotation, flips, straighten (auto-zoom), crop
+ * ======================================================= */
+function geoDims(sw, sh, geo) {
+  const odd = geo.rot % 2 === 1;
+  return { W: odd ? sh : sw, H: odd ? sw : sh };
+}
+function drawGeometry(src, sw, sh, geo, opts = {}) {
+  const { W, H } = geoDims(sw, sh, geo);
+  const a = (geo.angle * Math.PI) / 180;
+  const s = Math.abs(Math.cos(a)) + Math.max(W / H, H / W) * Math.abs(Math.sin(a));
+  const crop = opts.full || !geo.crop ? { x: 0, y: 0, w: 1, h: 1 } : geo.crop;
+  const cw = Math.max(1, Math.round(crop.w * W)), ch = Math.max(1, Math.round(crop.h * H));
+  const c = document.createElement('canvas');
+  c.width = cw; c.height = ch;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  if (opts.bg) { ctx.fillStyle = opts.bg; ctx.fillRect(0, 0, cw, ch); }
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.translate(-crop.x * W + W / 2, -crop.y * H + H / 2);
+  ctx.rotate(a);
+  ctx.scale(s * (geo.flipH ? -1 : 1), s * (geo.flipV ? -1 : 1));
+  ctx.rotate((geo.rot * Math.PI) / 2);
+  ctx.drawImage(src, -sw / 2, -sh / 2, sw, sh);
+  return c;
+}
+
+/* =========================================================
+ * Infinity ruler (Samsung-style scale you swipe)
+ * ======================================================= */
+class Ruler {
+  constructor(canvas, o) {
+    this.c = canvas;
+    this.o = Object.assign({ min: -100, max: 100, def: 0, step: 1, ppu: 6, tick: 2, major: 10, label: 20, decimals: 0 }, o);
+    this.value = this.o.def;
+    Ruler.all.push(this);
+    new ResizeObserver(() => this.draw()).observe(canvas);
+    let startX = 0, startV = 0, moved = false, active = false, lastTap = 0;
+    canvas.addEventListener('pointerdown', (e) => {
+      active = true; moved = false; startX = e.clientX; startV = this.value;
+      canvas.setPointerCapture(e.pointerId);
+    });
+    canvas.addEventListener('pointermove', (e) => {
+      if (!active) return;
+      const dx = e.clientX - startX;
+      if (!moved && Math.abs(dx) < 3) return;
+      if (!moved) { moved = true; this.o.onStart && this.o.onStart(); }
+      this.set(startV - dx / this.o.ppu, true);
+    });
+    const end = () => {
+      if (!active) return;
+      active = false;
+      if (moved) { this.o.onEnd && this.o.onEnd(this.value); return; }
+      const now = Date.now();
+      if (now - lastTap < 320) this.reset();
+      lastTap = now;
+    };
+    canvas.addEventListener('pointerup', end);
+    canvas.addEventListener('pointercancel', end);
+    canvas.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      this.o.onStart && this.o.onStart();
+      this.set(this.value + (e.deltaY > 0 || e.deltaX > 0 ? 1 : -1) * this.o.step * (this.o.step < 1 ? 5 : 1), true);
+      clearTimeout(this.wt);
+      this.wt = setTimeout(() => this.o.onEnd && this.o.onEnd(this.value), 350);
+    }, { passive: false });
+  }
+  round(v) { const s = this.o.step; return clamp(Math.round(v / s) * s, this.o.min, this.o.max); }
+  set(v, user) {
+    v = +this.round(v).toFixed(this.o.decimals);
+    if (v === this.value) return;
+    this.value = v;
+    this.draw();
+    if (user && this.o.onChange) this.o.onChange(v);
+  }
+  reset() {
+    if (this.value === this.o.def) return;
+    this.o.onStart && this.o.onStart();
+    this.set(this.o.def, true);
+    this.o.onEnd && this.o.onEnd(this.value);
+  }
+  setRange(min, max, def) { Object.assign(this.o, { min, max, def }); this.draw(); }
+  setValue(v) { this.value = this.round(v); this.draw(); }
+  draw() {
+    const c = this.c, dpr = window.devicePixelRatio || 1;
+    const w = c.clientWidth, h = c.clientHeight;
+    if (!w) return;
+    if (c.width !== Math.round(w * dpr)) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); }
+    const ctx = c.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    const cs = getComputedStyle(root);
+    const fg = cs.getPropertyValue('--text-secondary').trim();
+    const acc = cs.getPropertyValue('--accent').trim();
+    const { min, max, ppu, tick, major, label, def } = this.o;
+    const mid = w / 2;
+    const span = w / 2 / ppu;
+    const first = Math.ceil((this.value - span) / tick) * tick;
+    ctx.font = '10px -apple-system, Roboto, sans-serif';
+    ctx.textAlign = 'center';
+    for (let u = first; u <= this.value + span; u += tick) {
+      const uu = Math.round(u * 1000) / 1000;
+      if (uu < min - 1e-9 || uu > max + 1e-9) continue;
+      const x = mid + (uu - this.value) * ppu;
+      const isMajor = Math.abs(uu / major - Math.round(uu / major)) < 1e-6;
+      const fade = 1 - Math.min(1, Math.abs(x - mid) / (w / 2)) * 0.75;
+      ctx.globalAlpha = fade;
+      ctx.strokeStyle = fg;
+      ctx.lineWidth = isMajor ? 1.6 : 1;
+      ctx.beginPath();
+      const th = isMajor ? 16 : 9;
+      ctx.moveTo(x, 30 - th / 2); ctx.lineTo(x, 30 + th / 2); ctx.stroke();
+      if (Math.abs(uu / label - Math.round(uu / label)) < 1e-6) {
+        ctx.fillStyle = fg;
+        ctx.fillText(String(uu), x, 52);
+      }
+      if (Math.abs(uu - def) < 1e-9 && def !== min && def !== max) {
+        ctx.fillStyle = fg; ctx.beginPath(); ctx.arc(x, 16, 2, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = acc; ctx.lineWidth = 2.5; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(mid, 12); ctx.lineTo(mid, 44); ctx.stroke();
+  }
+  static redrawAll() { Ruler.all.forEach((r) => r.draw()); }
+}
+Ruler.all = [];
+
+/* =========================================================
+ * State
+ * ======================================================= */
+let items = [];          // { uid, file, name, type, lastModified, seg, info, w, h, small, preview, edits, thumbEl }
+let curUid = null;
+let compareUid = null;
+let sessionId = null, sessionCreated = 0;
+let tab = 'adjust';
+let adjTool = 'exposure';
+let clipboard = null;
+try { clipboard = JSON.parse(localStorage.getItem('cheese-clipboard') || 'null'); } catch (e) { clipboard = null; }
+const hist = { undo: [], redo: [] };
+
+const cur = () => items.find((i) => i.uid === curUid) || null;
+const byUid = (u) => items.find((i) => i.uid === u) || null;
+const uidGen = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+
+/* =========================================================
+ * Loading photos
+ * ======================================================= */
+const IMAGE_EXT = /\.(jpe?g|png|webp|avif|gif|bmp|heic|heif|tiff?)$/i;
+const isImage = (f) => (f.type && f.type.startsWith('image/')) || IMAGE_EXT.test(f.name || '');
+
+async function decode(blob) {
+  try { return await createImageBitmap(blob, { imageOrientation: 'from-image' }); }
+  catch (e) {
+    const url = URL.createObjectURL(blob);
+    try {
+      const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+      return img;
+    } finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
+  }
+}
+function scaledCanvas(src, sw, sh, max) {
+  const s = Math.min(1, max / Math.max(sw, sh));
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(sw * s)); c.height = Math.max(1, Math.round(sh * s));
+  const ctx = c.getContext('2d');
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(src, 0, 0, c.width, c.height);
+  return c;
+}
+
+// Keep only a few full previews in memory (current, compare + a few recent)
+const previewLRU = [];
+async function ensurePreview(item) {
+  if (item.preview) {
+    const i = previewLRU.indexOf(item); if (i >= 0) previewLRU.splice(i, 1); previewLRU.push(item);
+    return item.preview;
+  }
+  const bmp = await decode(item.file);
+  item.preview = scaledCanvas(bmp, bmp.width, bmp.height, settings.preview);
+  if (bmp.close) bmp.close();
+  dropCaches(item);
+  previewLRU.push(item);
+  while (previewLRU.length > 4) {
+    const old = previewLRU.find((x) => x.uid !== curUid && x.uid !== compareUid);
+    if (!old) break;
+    previewLRU.splice(previewLRU.indexOf(old), 1);
+    old.preview = null; dropCaches(old);
+  }
+  return item.preview;
+}
+
+async function addFiles(fileList, opts = {}) {
+  const files = Array.from(fileList).filter(isImage);
+  if (!files.length) { toast('Please choose image files.'); return; }
+  showBusy(true);
+  let added = 0, failed = 0;
+  const startEmpty = items.length === 0;
+  if (startEmpty && !opts.keepSession) newSession();
+  for (const file of files) {
+    let bmp;
+    try { bmp = await decode(file); } catch (e) { failed++; continue; }
+    const seg = await Exif.segment(file);
+    const item = {
+      uid: (opts.uids && opts.uids[added + failed]) || uidGen(),
+      file, name: file.name || '', type: file.type || 'image/jpeg', lastModified: file.lastModified || Date.now(),
+      seg, info: seg ? Exif.info(seg) : null,
+      w: bmp.width, h: bmp.height,
+      small: scaledCanvas(bmp, bmp.width, bmp.height, 200),
+      preview: null,
+      edits: (opts.edits && opts.edits[added + failed]) || defaultEdits()
+    };
+    if (bmp.close) bmp.close();
+    items.push(item);
+    added++;
+    if (settings.sessions > 0 && !opts.fromSession) DB.put('files', { uid: item.uid, blob: file, name: item.name }).catch(() => {});
+  }
+  showBusy(false);
+  if (failed) toast(`${failed} file(s) could not be opened${files.some((f) => /hei[cf]/i.test(f.type + f.name)) ? ' — HEIC is not supported by this browser' : ''}.`, 4000);
+  if (!added) { if (!items.length) showStart(); return; }
+  showEditor();
+  if (!curUid || !cur()) curUid = items[items.length - added].uid;
+  if (opts.current && byUid(opts.current)) curUid = opts.current;
+  renderStrip();
+  items.forEach(updateThumb);
+  selectItem(curUid, true);
+  scheduleSave();
+}
+
+/* =========================================================
+ * Views
+ * ======================================================= */
+function showStart() {
+  $('startView').hidden = false;
+  $('editorView').hidden = true;
+  refreshSessions();
+}
+function showEditor() {
+  $('startView').hidden = true;
+  $('editorView').hidden = false;
+  requestAnimationFrame(() => Ruler.redrawAll());
+}
+function showBusy(on) { $('busy').hidden = !on; }
+
+$('brand').addEventListener('click', goHome);
+$('brand').addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); goHome(); } });
+async function goHome() {
+  if (!items.length) return;
+  if (settings.sessions === 0 && !confirm('Session saving is off in Settings — close these photos without saving?')) return;
+  await saveSessionNow();
+  items = []; curUid = null; compareUid = null; sessionId = null;
+  previewLRU.length = 0; hist.undo = []; hist.redo = [];
+  $('strip').innerHTML = '';
+  showStart();
+}
+
+/* ---------- File picking & drag and drop ---------- */
+const fileInput = $('fileInput');
+const SOURCE_HINTS = {
+  images: "Photo picker — fast, but original file names aren't kept on Android.",
+  files: 'File browser — pick "Files"/"My Files" (not Google Photos) to keep original file names.'
+};
+let sourceMode = 'images';
+segment($('sourceToggle'), 'mode', (m) => {
+  sourceMode = m;
+  fileInput.accept = m === 'files' ? '*/*' : 'image/*';
+  $('sourceHint').textContent = SOURCE_HINTS[m];
+});
+$('drop').addEventListener('click', () => fileInput.click());
+$('addBtn').addEventListener('click', () => fileInput.click());
+fileInput.addEventListener('change', () => { const f = fileInput.files; if (f && f.length) addFiles(f); fileInput.value = ''; });
+
+let dragDepth = 0;
+window.addEventListener('dragenter', (e) => {
+  if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes('Files')) return;
+  e.preventDefault(); dragDepth++;
+  document.body.classList.add('dragging'); $('drop').classList.add('drag');
+});
+window.addEventListener('dragover', (e) => { e.preventDefault(); });
+window.addEventListener('dragleave', () => {
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (!dragDepth) { document.body.classList.remove('dragging'); $('drop').classList.remove('drag'); }
+});
+window.addEventListener('drop', (e) => {
+  e.preventDefault(); dragDepth = 0;
+  document.body.classList.remove('dragging'); $('drop').classList.remove('drag');
+  if (e.dataTransfer && e.dataTransfer.files.length) addFiles(e.dataTransfer.files);
+});
+
+/* =========================================================
+ * Rendering
+ * ======================================================= */
+const view = $('view');
+const vctx = view.getContext('2d');
+let renderQueued = false, lastRender = null, showingAlt = false;
+
+function requestRender() {
+  if (renderQueued) return;
+  renderQueued = true;
+  requestAnimationFrame(async () => {
+    renderQueued = false;
+    const item = cur();
+    if (!item) return;
+    if (!item.preview) { showBusy(true); await ensurePreview(item); showBusy(false); }
+    renderNow(item);
+  });
+}
+
+// Geometry result is cached per photo ('hi' = preview, 'low' = half size while dragging)
+function geoSource(item, full, low) {
+  const key = JSON.stringify(item.edits.geo) + (full ? 'F' : '') + item.preview.width;
+  item.gc = item.gc || {};
+  const slot = low ? 'low' : 'hi';
+  let c = item.gc[slot];
+  if (!c || c.key !== key) {
+    let src = item.preview;
+    if (low) {
+      if (!item.previewLow) item.previewLow = scaledCanvas(src, src.width, src.height, Math.max(src.width, src.height) / 2);
+      src = item.previewLow;
+    }
+    const g = drawGeometry(src, src.width, src.height, item.edits.geo, { full });
+    c = item.gc[slot] = { key, data: g.getContext('2d').getImageData(0, 0, g.width, g.height), out: null };
+  }
+  return c;
+}
+function dropCaches(item) { item.gc = null; item.previewLow = null; item.cmpKey = null; item.cmpCache = null; }
+
+function renderItemData(item, full, low) {
+  const c = geoSource(item, full, low);
+  const src = c.data;
+  if (!c.out) c.out = new ImageData(src.width, src.height);
+  processPixels(src.data, c.out.data, src.width, src.height, effectiveParams(item.edits), (src.width / item.w) * (low ? 2 : 1));
+  return c.out;
+}
+
+function renderNow(item) {
+  const low = !!pending && item.preview.width * item.preview.height > 600000;
+  const data = renderItemData(item, tab === 'crop', low);
+  lastRender = data;
+  if (!showingAlt) putView(data);
+  if (tab === 'crop') layoutCrop();
+  scheduleThumb(item);
+}
+function putView(data) {
+  if (view.width !== data.width || view.height !== data.height) { view.width = data.width; view.height = data.height; }
+  vctx.putImageData(data, 0, 0);
+}
+
+/* ---------- Hold to compare ---------- */
+const stage = $('stage');
+let holdTimer = null;
+stage.addEventListener('pointerdown', (e) => {
+  if (tab === 'crop' || e.target.closest('.crop-overlay')) return;
+  clearTimeout(holdTimer);
+  holdTimer = setTimeout(() => showAlt(), 110);
+});
+['pointerup', 'pointercancel', 'pointerleave'].forEach((ev) => stage.addEventListener(ev, hideAlt));
+stage.addEventListener('contextmenu', (e) => e.preventDefault());
+
+async function showAlt() {
+  const item = cur();
+  if (!item) return;
+  showingAlt = true;
+  const badge = $('compareBadge');
+  const other = compareUid && compareUid !== curUid ? byUid(compareUid) : null;
+  if (other) {
+    await ensurePreview(other);
+    if (!showingAlt) return;
+    const key = JSON.stringify(other.edits) + other.preview.width;
+    if (other.cmpKey !== key) {
+      const d = renderItemData(other, false, false);
+      other.cmpCache = new ImageData(new Uint8ClampedArray(d.data), d.width, d.height);
+      other.cmpKey = key;
+    }
+    putView(other.cmpCache);
+    badge.textContent = 'Compare · ' + (other.name || 'photo');
+  } else {
+    if (!item.preview) return;
+    view.width = item.preview.width; view.height = item.preview.height;
+    vctx.drawImage(item.preview, 0, 0);
+    badge.textContent = 'Original';
+  }
+  badge.hidden = false;
+}
+function hideAlt() {
+  clearTimeout(holdTimer);
+  if (!showingAlt) return;
+  showingAlt = false;
+  $('compareBadge').hidden = true;
+  if (lastRender) putView(lastRender);
+}
+
+/* =========================================================
+ * Strip (thumbnails) — tap = compare, double-tap = edit
+ * ======================================================= */
+function renderStrip() {
+  const strip = $('strip');
+  strip.innerHTML = '';
+  for (const item of items) {
+    const b = document.createElement('button');
+    b.className = 'thumb';
+    b.dataset.uid = item.uid;
+    const img = document.createElement('img');
+    img.alt = '';
+    b.appendChild(img);
+    item.thumbEl = b;
+    strip.appendChild(b);
+  }
+  const add = document.createElement('button');
+  add.className = 'thumb add';
+  add.textContent = '+';
+  add.title = 'Add photos';
+  add.addEventListener('click', () => fileInput.click());
+  strip.appendChild(add);
+  updateStripMarks();
+}
+function updateStripMarks() {
+  for (const item of items) {
+    const b = item.thumbEl;
+    if (!b) continue;
+    b.classList.toggle('current', item.uid === curUid);
+    b.classList.toggle('compare', item.uid === compareUid);
+    b.querySelectorAll('.tag, .edit-btn').forEach((x) => x.remove());
+    if (item.uid === curUid) { const t = document.createElement('span'); t.className = 'tag'; t.textContent = 'EDIT'; b.appendChild(t); }
+    if (item.uid === compareUid) {
+      const t = document.createElement('span'); t.className = 'tag'; t.textContent = 'VS'; b.appendChild(t);
+      const e = document.createElement('span'); e.className = 'edit-btn'; e.textContent = '✎'; e.title = 'Edit this photo';
+      e.setAttribute('role', 'button'); e.dataset.edit = '1';
+      b.appendChild(e);
+    }
+  }
+  const multi = items.length > 1;
+  $('stripHint').hidden = !multi;
+  $('allCount').textContent = items.length;
+  $('removeBtn').disabled = !items.length;
+}
+let lastThumbTap = { uid: null, t: 0 };
+$('strip').addEventListener('click', (e) => {
+  const b = e.target.closest('.thumb');
+  if (!b || !b.dataset.uid) return;
+  const uid = b.dataset.uid;
+  if (e.target.dataset.edit) { selectItem(uid); return; }
+  const now = Date.now();
+  if (lastThumbTap.uid === uid && now - lastThumbTap.t < 320) {
+    lastThumbTap = { uid: null, t: 0 };
+    selectItem(uid);
+    return;
+  }
+  lastThumbTap = { uid, t: now };
+  if (uid === curUid) return;
+  compareUid = compareUid === uid ? null : uid;
+  updateStripMarks();
+  if (compareUid) toast('Hold the photo to compare', 1600);
+});
+
+function selectItem(uid, force) {
+  if (uid === curUid && !force) return;
+  curUid = uid;
+  if (compareUid === uid) compareUid = null;
+  updateStripMarks();
+  syncPanels();
+  renderInfo();
+  updateFilterThumbs();
+  updateNamePreview();
+  requestRender();
+  scheduleSave();
+  const t = cur() && cur().thumbEl;
+  if (t) t.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+}
+
+const thumbTimers = new Map();
+function scheduleThumb(item) {
+  clearTimeout(thumbTimers.get(item.uid));
+  thumbTimers.set(item.uid, setTimeout(() => updateThumb(item), 350));
+}
+function smallRender(item, editsOverride) {
+  const edits = editsOverride || item.edits;
+  const g = drawGeometry(item.small, item.small.width, item.small.height, edits.geo);
+  const ctx = g.getContext('2d');
+  const d = ctx.getImageData(0, 0, g.width, g.height);
+  processPixels(d.data, d.data, g.width, g.height, effectiveParams(edits), 0.4);
+  ctx.putImageData(d, 0, 0);
+  return g;
+}
+function updateThumb(item) {
+  if (!item.thumbEl) return;
+  const img = item.thumbEl.querySelector('img');
+  if (img) img.src = smallRender(item).toDataURL('image/jpeg', 0.8);
+}
+
+/* =========================================================
+ * Info box (camera data)
+ * ======================================================= */
+function fmtSize(b) { return b < 1048576 ? (b / 1024).toFixed(0) + ' KB' : (b / 1048576).toFixed(1) + ' MB'; }
+function fmtExposure(t) { if (!t) return ''; return t >= 1 ? t.toFixed(1).replace(/\.0$/, '') + ' s' : '1/' + Math.round(1 / t) + ' s'; }
+const WB = { 0: 'Auto', 1: 'Manual' };
+function renderInfo() {
+  const item = cur(), box = $('infoBox');
+  if (!item) { box.innerHTML = ''; return; }
+  const i = item.info || {};
+  const cam = [i.make && !(i.model || '').toLowerCase().startsWith((i.make || '').toLowerCase()) ? i.make : '', i.model].filter(Boolean).join(' ');
+  const shot = [
+    i.fnumber ? 'f/' + (+i.fnumber).toFixed(1).replace(/\.0$/, '') : '',
+    fmtExposure(i.exposure),
+    i.iso ? 'ISO ' + i.iso : '',
+    i.focal ? Math.round(i.focal * 10) / 10 + ' mm' + (i.focal35 ? ' (' + i.focal35 + ' mm)' : '') : ''
+  ].filter(Boolean).join(' · ');
+  const d = Exif.parseDate(i.date);
+  const basic = [
+    d ? d.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '',
+    item.w + '×' + item.h,
+    fmtSize(item.file.size)
+  ].filter(Boolean).join(' · ');
+  const more = [];
+  if (i.lens) more.push('Lens: <b>' + esc(i.lens) + '</b>');
+  if (i.flash != null) more.push('Flash: <b>' + (i.flash & 1 ? 'fired' : 'off') + '</b>');
+  if (i.wb != null) more.push('White balance: <b>' + (WB[i.wb] || i.wb) + '</b>');
+  if (i.bias) more.push('Exposure comp.: <b>' + (i.bias > 0 ? '+' : '') + (Math.round(i.bias * 10) / 10) + ' EV</b>');
+  if (i.gps) more.push('Location: <b>' + i.gps.lat.toFixed(5) + ', ' + i.gps.lon.toFixed(5) + '</b>');
+  if (i.software) more.push('Software: <b>' + esc(i.software) + '</b>');
+  more.push('File: <b>' + esc(item.name || '—') + '</b>');
+  box.innerHTML =
+    (cam || shot ? '<div><b>' + esc(cam || 'Camera') + '</b>' + (shot ? ' · ' + shot : '') + '</div>' : '<div><b>No camera data</b></div>') +
+    '<div>' + basic + ' <button class="toggle" id="infoMore">more</button></div>' +
+    '<div class="more">' + more.join('<br>') + '</div>';
+  $('infoMore').addEventListener('click', () => {
+    box.classList.toggle('open');
+    $('infoMore').textContent = box.classList.contains('open') ? 'less' : 'more';
+  });
+  box.classList.remove('open');
+}
+function esc(s) { return String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+
+/* =========================================================
+ * History (undo / redo) — one entry may touch several photos
+ * ======================================================= */
+let pending = null; // { uid, before } while a ruler is dragged
+function beginEdit() { const it = cur(); if (it && !pending) pending = { uid: it.uid, before: clone(it.edits) }; }
+function endEdit() {
+  if (!pending) return;
+  const it = byUid(pending.uid);
+  if (it && JSON.stringify(it.edits) !== JSON.stringify(pending.before)) {
+    pushHistory([{ uid: it.uid, before: pending.before, after: clone(it.edits) }]);
+  }
+  pending = null;
+  requestRender();
+}
+function editOnce(fn) {
+  const it = cur(); if (!it) return;
+  const before = clone(it.edits);
+  fn(it.edits);
+  if (JSON.stringify(before) !== JSON.stringify(it.edits)) pushHistory([{ uid: it.uid, before, after: clone(it.edits) }]);
+  afterEditChange([it]);
+}
+function pushHistory(changes) {
+  hist.undo.push(changes);
+  while (hist.undo.length > settings.undo) hist.undo.shift();
+  hist.redo = [];
+  updateHistoryButtons();
+  scheduleSave();
+}
+function applyHistory(from, to, which) {
+  const changes = from.pop();
+  if (!changes) return;
+  const touched = [];
+  for (const c of changes) { const it = byUid(c.uid); if (it) { it.edits = clone(c[which]); touched.push(it); } }
+  to.push(changes);
+  updateHistoryButtons();
+  afterEditChange(touched);
+  scheduleSave();
+}
+$('undoBtn').addEventListener('click', () => applyHistory(hist.undo, hist.redo, 'before'));
+$('redoBtn').addEventListener('click', () => applyHistory(hist.redo, hist.undo, 'after'));
+function updateHistoryButtons() {
+  $('undoBtn').disabled = !hist.undo.length;
+  $('redoBtn').disabled = !hist.redo.length;
+}
+function afterEditChange(touched) {
+  for (const it of touched) { it.cmpKey = null; if (it.uid !== curUid) updateThumb(it); }
+  if (touched.some((t) => t.uid === curUid)) { syncPanels(); updateFilterThumbs(); requestRender(); }
+}
+
+/* =========================================================
+ * Copy / paste edits
+ * ======================================================= */
+$('copyBtn').addEventListener('click', () => {
+  const it = cur(); if (!it) return;
+  clipboard = clone(it.edits);
+  try { localStorage.setItem('cheese-clipboard', JSON.stringify(clipboard)); } catch (e) { /* ignore */ }
+  toast('Edits copied');
+});
+let pasteScope = 'one';
+segment($('pasteScope'), 'scope', (s) => { pasteScope = s; });
+$('pasteBtn').addEventListener('click', () => {
+  if (!clipboard) { toast('Copy the edits of a photo first'); return; }
+  pasteScope = items.length > 1 ? pasteScope : 'one';
+  setSegment($('pasteScope'), 'scope', pasteScope);
+  $('pasteScope').hidden = items.length < 2;
+  openModal('pasteModal');
+});
+$('pasteApply').addEventListener('click', () => {
+  const parts = { adj: $('pasteAdj').checked, filter: $('pasteFilter').checked, geo: $('pasteGeo').checked };
+  const targets = pasteScope === 'all' ? items : pasteScope === 'others' ? items.filter((i) => i.uid !== curUid) : [cur()];
+  const changes = [];
+  for (const it of targets.filter(Boolean)) {
+    const before = clone(it.edits);
+    if (parts.adj) it.edits.adj = clone(clipboard.adj);
+    if (parts.filter) it.edits.filter = clone(clipboard.filter);
+    if (parts.geo) it.edits.geo = clone(clipboard.geo);
+    if (JSON.stringify(before) !== JSON.stringify(it.edits)) changes.push({ uid: it.uid, before, after: clone(it.edits) });
+  }
+  closeModal('pasteModal');
+  if (!changes.length) { toast('Nothing changed'); return; }
+  pushHistory(changes);
+  afterEditChange(changes.map((c) => byUid(c.uid)));
+  toast(changes.length === 1 ? 'Edits pasted' : `Edits pasted to ${changes.length} photos`);
+});
+
+/* =========================================================
+ * Pin & remove
+ * ======================================================= */
+function applyPin() {
+  $('stageWrap').classList.toggle('pinned', !!settings.pinned);
+  $('pinBtn').classList.toggle('active', !!settings.pinned);
+  setTimeout(layoutCrop, 50);
+}
+$('pinBtn').addEventListener('click', () => { settings.pinned = !settings.pinned; saveSettings(); applyPin(); });
+
+$('removeBtn').addEventListener('click', async () => {
+  const it = cur(); if (!it) return;
+  if (!confirm(`Remove "${it.name || 'this photo'}" from the session?`)) return;
+  const idx = items.indexOf(it);
+  items.splice(idx, 1);
+  const li = previewLRU.indexOf(it); if (li >= 0) previewLRU.splice(li, 1);
+  DB.del('files', it.uid).catch(() => {});
+  if (compareUid === it.uid) compareUid = null;
+  if (!items.length) {
+    if (sessionId) DB.del('sessions', sessionId).catch(() => {});
+    items = []; curUid = null; sessionId = null; hist.undo = []; hist.redo = [];
+    $('strip').innerHTML = '';
+    showStart();
+    return;
+  }
+  curUid = null;
+  renderStrip();
+  items.forEach(updateThumb);
+  selectItem(items[Math.min(idx, items.length - 1)].uid, true);
+});
+
+/* =========================================================
+ * Tabs
+ * ======================================================= */
+$('tabs').addEventListener('click', (e) => {
+  const b = e.target.closest('.tab');
+  if (!b) return;
+  setTab(b.dataset.tab);
+});
+function setTab(t) {
+  const wasCrop = tab === 'crop';
+  tab = t;
+  document.querySelectorAll('.tab').forEach((x) => x.classList.toggle('active', x.dataset.tab === t));
+  ['adjust', 'filters', 'crop', 'export'].forEach((p) => { $('panel-' + p).hidden = p !== t; });
+  $('cropOverlay').hidden = t !== 'crop';
+  if (t === 'filters') updateFilterThumbs();
+  if (t === 'export') updateNamePreview();
+  requestAnimationFrame(() => Ruler.redrawAll());
+  if (wasCrop !== (t === 'crop')) requestRender();
+}
+
+/* =========================================================
+ * Adjust panel
+ * ======================================================= */
+const adjRuler = new Ruler($('adjRuler'), {
+  onStart: beginEdit,
+  onChange: (v) => { const it = cur(); if (!it) return; it.edits.adj[adjTool] = v; $('adjValue').textContent = fmtSigned(v); updateChipDots(); requestRender(); },
+  onEnd: endEdit
+});
+function fmtSigned(v) { return v > 0 ? '+' + v : String(v); }
+function buildChips() {
+  const c = $('adjChips');
+  c.innerHTML = '';
+  for (const t of TOOLS) {
+    const b = document.createElement('button');
+    b.className = 'chip'; b.dataset.k = t.k; b.textContent = t.n;
+    c.appendChild(b);
+  }
+  c.addEventListener('click', (e) => {
+    const b = e.target.closest('.chip'); if (!b) return;
+    adjTool = b.dataset.k;
+    syncAdjust();
+  });
+}
+function updateChipDots() {
+  const it = cur();
+  $('adjChips').querySelectorAll('.chip').forEach((b) => {
+    b.classList.toggle('active', b.dataset.k === adjTool);
+    const has = it && it.edits.adj[b.dataset.k];
+    let dot = b.querySelector('.dot');
+    if (has && !dot) { dot = document.createElement('span'); dot.className = 'dot'; b.appendChild(dot); }
+    if (!has && dot) dot.remove();
+  });
+}
+function syncAdjust() {
+  const it = cur();
+  const t = TOOLS.find((x) => x.k === adjTool);
+  adjRuler.setRange(t.min, t.max, 0);
+  adjRuler.setValue(it ? it.edits.adj[adjTool] : 0);
+  $('adjLabel').textContent = t.n;
+  $('adjValue').textContent = fmtSigned(adjRuler.value);
+  updateChipDots();
+}
+$('adjLabel').addEventListener('click', () => adjRuler.reset());
+$('resetAdjBtn').addEventListener('click', () => editOnce((ed) => { ed.adj = defaultEdits().adj; }));
+
+/* =========================================================
+ * Filters panel
+ * ======================================================= */
+const strengthRuler = new Ruler($('strengthRuler'), {
+  min: 0, max: 100, def: 100,
+  onStart: beginEdit,
+  onChange: (v) => { const it = cur(); if (!it) return; it.edits.filter.strength = v; $('strengthValue').textContent = v; requestRender(); },
+  onEnd: endEdit
+});
+$('strengthLabel').addEventListener('click', () => strengthRuler.reset());
+
+function buildFilterGrid() {
+  const g = $('filterGrid');
+  g.innerHTML = '';
+  for (const f of [...FILTERS, ...ownFilters]) {
+    const b = document.createElement('button');
+    b.className = 'fcard' + (f.id.startsWith('u_') ? ' own' : '');
+    b.dataset.id = f.id;
+    const c = document.createElement('canvas');
+    c.width = 76 * 2; c.height = 76 * 2;
+    const s = document.createElement('span');
+    s.textContent = f.name;
+    b.append(c, s);
+    g.appendChild(b);
+  }
+}
+$('filterGrid').addEventListener('click', (e) => {
+  const b = e.target.closest('.fcard'); if (!b) return;
+  const id = b.dataset.id;
+  editOnce((ed) => { if (ed.filter.id !== id) ed.filter = { id, strength: 100 }; });
+});
+let filterThumbTimer = null;
+function updateFilterThumbs() {
+  clearTimeout(filterThumbTimer);
+  filterThumbTimer = setTimeout(() => {
+    const it = cur();
+    if (!it || tab !== 'filters') { syncFilters(); return; }
+    // square center crop of the edited (geometry) small image, adjustments included
+    const base = drawGeometry(it.small, it.small.width, it.small.height, it.edits.geo);
+    const S = 152, sq = document.createElement('canvas');
+    sq.width = S; sq.height = S;
+    const m = Math.min(base.width, base.height);
+    sq.getContext('2d').drawImage(base, (base.width - m) / 2, (base.height - m) / 2, m, m, 0, 0, S, S);
+    const src = sq.getContext('2d').getImageData(0, 0, S, S);
+    $('filterGrid').querySelectorAll('.fcard').forEach((b) => {
+      const c = b.querySelector('canvas');
+      const ctx = c.getContext('2d');
+      const out = ctx.createImageData(S, S);
+      const ed = { adj: it.edits.adj, filter: { id: b.dataset.id, strength: 100 }, geo: it.edits.geo };
+      processPixels(src.data, out.data, S, S, effectiveParams(ed), 0.4);
+      ctx.putImageData(out, 0, 0);
+    });
+    syncFilters();
+  }, 60);
+}
+function syncFilters() {
+  const it = cur(); if (!it) return;
+  const id = findFilter(it.edits.filter.id).id;
+  $('filterGrid').querySelectorAll('.fcard').forEach((b) => b.classList.toggle('active', b.dataset.id === id));
+  $('strengthBlock').hidden = id === 'none';
+  strengthRuler.setValue(it.edits.filter.strength);
+  $('strengthValue').textContent = it.edits.filter.strength;
+  $('deleteFilterBtn').hidden = !id.startsWith('u_');
+}
+$('saveFilterBtn').addEventListener('click', () => {
+  $('filterNameInput').value = '';
+  openModal('filterNameModal');
+  setTimeout(() => $('filterNameInput').focus(), 50);
+});
+$('filterNameSave').addEventListener('click', saveOwnFilter);
+$('filterNameInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') saveOwnFilter(); });
+function saveOwnFilter() {
+  const it = cur(); if (!it) return;
+  const name = $('filterNameInput').value.trim() || 'My filter ' + (ownFilters.length + 1);
+  const f = { id: 'u_' + uidGen(), name, p: lookAsRecipe(it.edits) };
+  ownFilters.push(f);
+  saveOwnFilters();
+  closeModal('filterNameModal');
+  buildFilterGrid();
+  // switch the photo to the new filter, with adjustments folded into it
+  editOnce((ed) => { ed.adj = defaultEdits().adj; ed.filter = { id: f.id, strength: 100 }; });
+  updateFilterThumbs();
+  toast(`Filter "${name}" saved`);
+}
+$('deleteFilterBtn').addEventListener('click', () => {
+  const it = cur(); if (!it) return;
+  const f = findFilter(it.edits.filter.id);
+  if (!f.id.startsWith('u_') || !confirm(`Delete filter "${f.name}"? Photos using it go back to "Original".`)) return;
+  ownFilters = ownFilters.filter((x) => x.id !== f.id);
+  saveOwnFilters();
+  buildFilterGrid();
+  items.forEach((x) => { if (x.edits.filter.id === f.id) x.edits.filter = { id: 'none', strength: 100 }; });
+  afterEditChange(items);
+});
+
+/* =========================================================
+ * Crop panel
+ * ======================================================= */
+const angleRuler = new Ruler($('angleRuler'), {
+  min: -45, max: 45, def: 0, step: 0.1, ppu: 14, tick: 1, major: 5, label: 15, decimals: 1,
+  onStart: beginEdit,
+  onChange: (v) => { const it = cur(); if (!it) return; it.edits.geo.angle = v; $('angleValue').textContent = v.toFixed(1) + '°'; requestRender(); },
+  onEnd: endEdit
+});
+$('angleLabel').addEventListener('click', () => angleRuler.reset());
+
+function aspectValue(geo, item) {
+  if (geo.aspect === 'free') return null;
+  if (geo.aspect === 'orig') { const d = geoDims(item.w, item.h, geo); return d.W / d.H; }
+  return parseFloat(geo.aspect);
+}
+// Largest crop with pixel aspect `ar`, centred on (cx, cy), inside the frame
+function fitAspectRect(ar, W, H, cx = 0.5, cy = 0.5) {
+  let w = 1, h = (W / ar) / H;
+  if (h > 1) { h = 1; w = (H * ar) / W; }
+  return { x: clamp(cx - w / 2, 0, 1 - w), y: clamp(cy - h / 2, 0, 1 - h), w, h };
+}
+$('aspectChips').addEventListener('click', (e) => {
+  const b = e.target.closest('.chip'); if (!b) return;
+  editOnce((ed) => {
+    const it = cur();
+    ed.geo.aspect = b.dataset.aspect;
+    const ar = aspectValue(ed.geo, it);
+    if (ar) {
+      const { W, H } = geoDims(it.w, it.h, ed.geo);
+      const c = ed.geo.crop || { x: 0, y: 0, w: 1, h: 1 };
+      ed.geo.crop = fitAspectRect(ar, W, H, c.x + c.w / 2, c.y + c.h / 2);
+    }
+  });
+});
+function rotate(dir) {
+  editOnce((ed) => {
+    ed.geo.rot = (ed.geo.rot + dir + 4) % 4;
+    ed.geo.crop = null;
+    const it = cur();
+    const ar = aspectValue(ed.geo, it);
+    if (ar && ed.geo.aspect !== 'orig') { const { W, H } = geoDims(it.w, it.h, ed.geo); ed.geo.crop = fitAspectRect(ar, W, H); }
+  });
+}
+$('rotLeftBtn').addEventListener('click', () => rotate(-1));
+$('rotRightBtn').addEventListener('click', () => rotate(1));
+$('flipHBtn').addEventListener('click', () => editOnce((ed) => { ed.geo.flipH = !ed.geo.flipH; }));
+$('flipVBtn').addEventListener('click', () => editOnce((ed) => { ed.geo.flipV = !ed.geo.flipV; }));
+$('resetCropBtn').addEventListener('click', () => editOnce((ed) => { ed.geo = defaultEdits().geo; }));
+
+function syncCrop() {
+  const it = cur(); if (!it) return;
+  angleRuler.setValue(it.edits.geo.angle);
+  $('angleValue').textContent = it.edits.geo.angle.toFixed(1) + '°';
+  $('aspectChips').querySelectorAll('.chip').forEach((b) => b.classList.toggle('active', b.dataset.aspect === it.edits.geo.aspect));
+}
+
+// Position the overlay exactly over the displayed canvas
+function layoutCrop() {
+  if (tab !== 'crop') return;
+  const it = cur(); if (!it) return;
+  const sr = stage.getBoundingClientRect();
+  const s = Math.min(sr.width / view.width, sr.height / view.height);
+  const w = view.width * s, h = view.height * s;
+  const ov = $('cropOverlay');
+  Object.assign(ov.style, { left: (sr.width - w) / 2 + 'px', top: (sr.height - h) / 2 + 'px', width: w + 'px', height: h + 'px' });
+  const c = it.edits.geo.crop || { x: 0, y: 0, w: 1, h: 1 };
+  Object.assign($('cropBox').style, { left: c.x * 100 + '%', top: c.y * 100 + '%', width: c.w * 100 + '%', height: c.h * 100 + '%' });
+}
+window.addEventListener('resize', () => setTimeout(layoutCrop, 60));
+
+(function cropDrag() {
+  const box = $('cropBox');
+  let drag = null;
+  box.addEventListener('pointerdown', (e) => {
+    const it = cur(); if (!it) return;
+    e.preventDefault(); e.stopPropagation();
+    box.setPointerCapture(e.pointerId);
+    const ovr = $('cropOverlay').getBoundingClientRect();
+    drag = {
+      h: e.target.dataset.h || 'move', x0: e.clientX, y0: e.clientY, ow: ovr.width, oh: ovr.height,
+      start: Object.assign({ x: 0, y: 0, w: 1, h: 1 }, it.edits.geo.crop || {})
+    };
+    beginEdit();
+  });
+  box.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    const it = cur(); if (!it) return;
+    const dx = (e.clientX - drag.x0) / drag.ow, dy = (e.clientY - drag.y0) / drag.oh;
+    const s = drag.start, MIN = 0.05;
+    let x1 = s.x, y1 = s.y, x2 = s.x + s.w, y2 = s.y + s.h;
+    if (drag.h === 'move') {
+      const nx = clamp(s.x + dx, 0, 1 - s.w), ny = clamp(s.y + dy, 0, 1 - s.h);
+      x1 = nx; y1 = ny; x2 = nx + s.w; y2 = ny + s.h;
+    } else {
+      if (drag.h.includes('l')) x1 = clamp(s.x + dx, 0, x2 - MIN);
+      if (drag.h.includes('r')) x2 = clamp(s.x + s.w + dx, x1 + MIN, 1);
+      if (drag.h.includes('t')) y1 = clamp(s.y + dy, 0, y2 - MIN);
+      if (drag.h.includes('b')) y2 = clamp(s.y + s.h + dy, y1 + MIN, 1);
+      const ar = aspectValue(it.edits.geo, it);
+      if (ar) {
+        const { W, H } = geoDims(it.w, it.h, it.edits.geo);
+        const k = W / (H * ar); // normalised h = w * k
+        let w = x2 - x1, h = y2 - y1;
+        if (drag.h === 't' || drag.h === 'b') w = h / k; else h = w * k;
+        // keep within the frame
+        const maxW = drag.h.includes('l') ? x2 : drag.h.includes('r') ? 1 - x1 : Math.min(1, 2 * Math.min(s.x + s.w / 2, 1 - s.x - s.w / 2));
+        const maxH = drag.h.includes('t') ? y2 : drag.h.includes('b') ? 1 - y1 : Math.min(1, 2 * Math.min(s.y + s.h / 2, 1 - s.y - s.h / 2));
+        const sc = Math.min(1, maxW / w, maxH / h);
+        w *= sc; h *= sc;
+        if (drag.h.includes('l')) x1 = x2 - w; else if (drag.h.includes('r')) x2 = x1 + w; else { const cx = s.x + s.w / 2; x1 = cx - w / 2; x2 = cx + w / 2; }
+        if (drag.h.includes('t')) y1 = y2 - h; else if (drag.h.includes('b')) y2 = y1 + h; else { const cy = s.y + s.h / 2; y1 = cy - h / 2; y2 = cy + h / 2; }
+      }
+    }
+    it.edits.geo.crop = { x: x1, y: y1, w: x2 - x1, h: y2 - y1 };
+    layoutCrop();
+  });
+  const end = () => {
+    if (!drag) return;
+    drag = null;
+    const it = cur();
+    if (it && it.edits.geo.crop) {
+      const c = it.edits.geo.crop;
+      if (c.x < 0.001 && c.y < 0.001 && c.w > 0.999 && c.h > 0.999) it.edits.geo.crop = null;
+    }
+    endEdit();
+    if (it) { scheduleThumb(it); updateNamePreview(); }
+  };
+  box.addEventListener('pointerup', end);
+  box.addEventListener('pointercancel', end);
+})();
+
+function syncPanels() { syncAdjust(); syncFilters(); syncCrop(); updateHistoryButtons(); }
+
+/* =========================================================
+ * Export
+ * ======================================================= */
+let exportScope = 'one', exportFormat = settings.format;
+segment($('scopeToggle'), 'scope', (s) => { exportScope = s; updateNamePreview(); });
+segment($('formatToggle'), 'format', (f) => { exportFormat = f; syncExportUI(); updateNamePreview(); });
+const qualityRuler = new Ruler($('qualityRuler'), {
+  min: 10, max: 100, def: settings.quality,
+  onChange: (v) => { $('qualityValue').textContent = v + '%'; }
+});
+$('qualityLabel').addEventListener('click', () => { qualityRuler.setValue(settings.quality); $('qualityValue').textContent = settings.quality + '%'; });
+function syncExportUI() {
+  $('qualityBlock').hidden = exportFormat === 'png';
+  const meta = settings.keepMeta && exportFormat === 'jpg';
+  $('exportHint').textContent = exportFormat === 'jpg'
+    ? (meta ? 'Date, camera data and location are kept.' : 'Metadata is not kept (see Settings).')
+    : 'Metadata can only be kept in JPG files.';
+}
+const EXT = { jpg: 'jpg', png: 'png', webp: 'webp' };
+const MIME = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp' };
+
+function stamp(d, dateSep, mid, timeSep) {
+  return d.getFullYear() + dateSep + pad(d.getMonth() + 1) + dateSep + pad(d.getDate()) + mid +
+    pad(d.getHours()) + timeSep + pad(d.getMinutes()) + timeSep + pad(d.getSeconds());
+}
+// Keep the original name; numeric-only (Android picker) or missing names
+// become PleasedCheese_YYYY-MM-DD_hh-mm-ss (capture time, else now).
+function exportBase(item) {
+  const base = (item.name || '').replace(/\.[^.]+$/, '').trim();
+  if (base && !/^\d+$/.test(base)) return base;
+  const d = (item.info && Exif.parseDate(item.info.date)) || new Date();
+  return 'PleasedCheese_' + stamp(d, '-', '_', '-');
+}
+function exportNames(list, fmt) {
+  const used = new Map();
+  return list.map((it) => {
+    const b = exportBase(it);
+    const n = (used.get(b) || 0) + 1;
+    used.set(b, n);
+    return (n > 1 ? b + '_' + n : b) + '.' + EXT[fmt];
+  });
+}
+function updateNamePreview() {
+  const it = cur(); if (!it) return;
+  const list = exportScope === 'all' ? items : [it];
+  const names = exportNames(list, exportFormat);
+  let txt;
+  if (list.length === 1) txt = names[0];
+  else if (settings.zip) txt = `${list.length} photos → PleasedCheese_${stamp(new Date(), '', '-', '')}.zip`;
+  else txt = `${list.length} separate files, e.g. ${names[0]}`;
+  $('namePreview').textContent = txt;
+}
+
+async function renderFull(item, fmt, quality) {
+  const bmp = await decode(item.file);
+  const g = drawGeometry(bmp, bmp.width, bmp.height, item.edits.geo, { bg: fmt === 'jpg' ? '#ffffff' : null });
+  if (bmp.close) bmp.close();
+  const ctx = g.getContext('2d');
+  const d = ctx.getImageData(0, 0, g.width, g.height);
+  processPixels(d.data, d.data, g.width, g.height, effectiveParams(item.edits), 1);
+  ctx.putImageData(d, 0, 0);
+  let blob = await new Promise((res) => g.toBlob(res, MIME[fmt], quality / 100));
+  if (!blob) throw new Error('Encoding failed');
+  if (fmt === 'jpg' && settings.keepMeta && item.seg) blob = await Exif.insert(blob, Exif.patch(item.seg, g.width, g.height));
+  if (fmt === 'webp' && blob.type !== 'image/webp') toast('This browser cannot write WebP — saved as PNG instead.');
+  g.width = g.height = 1;
+  return blob;
+}
+function download(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+let exporting = false;
+async function doExport(fmt, quality, btn) {
+  if (exporting) return;
+  const it = cur(); if (!it) return;
+  const list = exportScope === 'all' ? items.slice() : [it];
+  const names = exportNames(list, fmt);
+  exporting = true;
+  const label = btn.textContent;
+  document.querySelectorAll('#panel-export .btn').forEach((b) => { b.disabled = true; });
+  showBusy(true);
+  try {
+    const out = [];
+    for (let i = 0; i < list.length; i++) {
+      btn.textContent = list.length > 1 ? `Saving ${i + 1} of ${list.length}…` : 'Saving…';
+      await new Promise((r) => setTimeout(r, 0));
+      const blob = await renderFull(list[i], fmt, quality);
+      const d = (list[i].info && Exif.parseDate(list[i].info.date)) || new Date(list[i].lastModified);
+      out.push({ name: names[i], blob, date: d });
+    }
+    if (out.length > 1 && settings.zip) {
+      const files = [];
+      for (const o of out) files.push({ name: o.name, data: new Uint8Array(await o.blob.arrayBuffer()), date: o.date });
+      download(makeZip(files), `PleasedCheese_${stamp(new Date(), '', '-', '')}.zip`);
+    } else {
+      out.forEach((o, i) => setTimeout(() => download(o.blob, o.name), i * 250));
+    }
+    toast(out.length > 1 ? `${out.length} photos saved` : 'Photo saved');
+  } catch (e) {
+    console.error(e);
+    toast('Saving failed: ' + (e.message || e), 4000);
+  } finally {
+    exporting = false;
+    btn.textContent = label;
+    document.querySelectorAll('#panel-export .btn').forEach((b) => { b.disabled = false; });
+    showBusy(false);
+  }
+}
+$('exportBtn').addEventListener('click', () => doExport(exportFormat, qualityRuler.value, $('exportBtn')));
+$('jpg75Btn').addEventListener('click', () => doExport('jpg', 75, $('jpg75Btn')));
+
+/* =========================================================
+ * Sessions (IndexedDB)
+ * ======================================================= */
+function newSession() { sessionId = 's_' + uidGen(); sessionCreated = Date.now(); hist.undo = []; hist.redo = []; }
+let saveTimer = null;
+function scheduleSave() { clearTimeout(saveTimer); saveTimer = setTimeout(saveSessionNow, 800); }
+async function saveSessionNow() {
+  clearTimeout(saveTimer);
+  if (!sessionId || !items.length || settings.sessions <= 0) return;
+  try {
+    const thumb = await new Promise((res) => smallRender(items[0]).toBlob(res, 'image/jpeg', 0.7));
+    await DB.put('sessions', {
+      id: sessionId, created: sessionCreated, updated: Date.now(), current: curUid, thumb,
+      items: items.map((i) => ({ uid: i.uid, name: i.name, type: i.type, lastModified: i.lastModified, edits: i.edits }))
+    });
+    await pruneSessions();
+  } catch (e) { console.warn('Session save failed', e); }
+}
+async function pruneSessions() {
+  const all = (await DB.all('sessions')).sort((a, b) => b.updated - a.updated);
+  const keep = Math.max(0, settings.sessions);
+  for (const s of all.slice(keep)) await deleteSession(s);
+}
+async function deleteSession(s) {
+  const inUse = new Set(items.map((i) => i.uid));
+  for (const it of s.items) if (!inUse.has(it.uid) || s.id !== sessionId) await DB.del('files', it.uid).catch(() => {});
+  await DB.del('sessions', s.id);
+}
+async function refreshSessions() {
+  const box = $('sessionsBox'), list = $('sessionsList');
+  let all = [];
+  try { all = (await DB.all('sessions')).sort((a, b) => b.updated - a.updated); } catch (e) { all = []; }
+  box.hidden = !all.length || settings.sessions <= 0;
+  $('sessionsCount').textContent = all.length ? `(${all.length})` : '';
+  list.innerHTML = '';
+  for (const s of all) {
+    const row = document.createElement('div');
+    row.className = 'session-row';
+    const img = document.createElement('img');
+    if (s.thumb) { img.src = URL.createObjectURL(s.thumb); }
+    const meta = document.createElement('div');
+    meta.className = 'meta';
+    meta.innerHTML = `<b>${new Date(s.updated).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</b><span>${s.items.length} photo${s.items.length === 1 ? '' : 's'}</span>`;
+    const open = document.createElement('button');
+    open.className = 'btn small'; open.style.width = 'auto'; open.style.margin = '0'; open.textContent = 'Restore';
+    open.addEventListener('click', () => restoreSession(s.id));
+    const del = document.createElement('button');
+    del.className = 'icon'; del.title = 'Delete session'; del.innerHTML = '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>';
+    del.addEventListener('click', async () => {
+      if (!confirm('Delete this saved session?')) return;
+      await deleteSession(s); refreshSessions();
+    });
+    row.append(img, meta, open, del);
+    list.appendChild(row);
+  }
+}
+async function restoreSession(id) {
+  const s = await DB.get('sessions', id);
+  if (!s) { refreshSessions(); return; }
+  const files = [], uids = [], edits = [];
+  for (const it of s.items) {
+    const rec = await DB.get('files', it.uid).catch(() => null);
+    if (!rec || !rec.blob) continue;
+    files.push(new File([rec.blob], it.name || '', { type: it.type || rec.blob.type, lastModified: it.lastModified }));
+    uids.push(it.uid); edits.push(it.edits);
+  }
+  if (!files.length) { toast('The photos of this session are no longer available.'); await DB.del('sessions', id); refreshSessions(); return; }
+  sessionId = s.id; sessionCreated = s.created; hist.undo = []; hist.redo = [];
+  await addFiles(files, { keepSession: true, fromSession: true, uids, edits, current: s.current });
+}
+
+/* =========================================================
+ * Settings modal
+ * ======================================================= */
+function openSettings() {
+  $('setUndo').value = settings.undo;
+  $('setPreview').value = String(settings.preview);
+  $('setFormat').value = settings.format;
+  $('setQuality').value = settings.quality;
+  $('setMeta').checked = settings.keepMeta;
+  $('setZip').checked = settings.zip;
+  $('setSessions').value = settings.sessions;
+  openModal('settingsModal');
+}
+function applySettingsForm() {
+  const prevPreview = settings.preview;
+  settings.undo = clamp(parseInt($('setUndo').value, 10) || 30, 5, 200);
+  settings.preview = parseInt($('setPreview').value, 10) || 1600;
+  settings.format = $('setFormat').value;
+  settings.quality = clamp(parseInt($('setQuality').value, 10) || 92, 10, 100);
+  settings.keepMeta = $('setMeta').checked;
+  settings.zip = $('setZip').checked;
+  settings.sessions = clamp(parseInt($('setSessions').value, 10), 0, 10);
+  if (isNaN(settings.sessions)) settings.sessions = 3;
+  saveSettings();
+  while (hist.undo.length > settings.undo) hist.undo.shift();
+  updateHistoryButtons();
+  qualityRuler.setRange(10, 100, settings.quality);
+  syncExportUI(); updateNamePreview();
+  if (prevPreview !== settings.preview) {
+    items.forEach((i) => { i.preview = null; dropCaches(i); });
+    previewLRU.length = 0;
+    requestRender();
+  }
+  if (settings.sessions > 0) scheduleSave(); else pruneSessions().catch(() => {});
+}
+
+/* =========================================================
+ * Keyboard shortcuts (desktop)
+ * ======================================================= */
+document.addEventListener('keydown', (e) => {
+  if ($('editorView').hidden || e.target.matches('input, select, textarea')) return;
+  const mod = e.ctrlKey || e.metaKey;
+  if (mod && e.key.toLowerCase() === 'z' && !e.shiftKey) { e.preventDefault(); $('undoBtn').click(); }
+  else if (mod && (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey))) { e.preventDefault(); $('redoBtn').click(); }
+  else if (mod && e.key.toLowerCase() === 'c') { $('copyBtn').click(); }
+  else if (mod && e.key.toLowerCase() === 'v') { $('pasteBtn').click(); }
+  else if (e.key === ' ' && !e.repeat) { e.preventDefault(); showAlt(); }
+});
+document.addEventListener('keyup', (e) => { if (e.key === ' ') hideAlt(); });
+
+/* =========================================================
+ * Share target & service worker
+ * ======================================================= */
+async function pickUpShared() {
+  if (!new URLSearchParams(location.search).has('share') || !('caches' in window)) return;
+  history.replaceState(null, '', '/');
+  try {
+    const cache = await caches.open('cheese-share');
+    const keys = await cache.keys();
+    const files = [];
+    for (const req of keys) {
+      const res = await cache.match(req);
+      const blob = await res.blob();
+      const name = decodeURIComponent(res.headers.get('X-Name') || '');
+      files.push(new File([blob], name, { type: blob.type || res.headers.get('Content-Type') || 'image/jpeg', lastModified: Date.now() }));
+      await cache.delete(req);
+    }
+    if (files.length) await addFiles(files);
+  } catch (e) { console.warn('Share pickup failed', e); }
+}
+
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
+}
+
+/* =========================================================
+ * Init
+ * ======================================================= */
+document.querySelectorAll('.ver').forEach((el) => { el.textContent = 'v' + APP_VERSION; });
+setTheme((() => { try { return localStorage.getItem('cheese-theme'); } catch (e) { return null; } })() || 'dark');
+buildChips();
+buildFilterGrid();
+setSegment($('formatToggle'), 'format', exportFormat);
+qualityRuler.setValue(settings.quality);
+$('qualityValue').textContent = settings.quality + '%';
+syncExportUI();
+applyPin();
+updateHistoryButtons();
+showStart();
+pickUpShared();

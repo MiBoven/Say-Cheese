@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<meta name="theme-color" content="#131313">
+<meta name="description" content="For someone you like to please — edit photos right in your browser. Nothing is uploaded.">
+<meta property="og:title" content="Say Cheese">
+<meta property="og:description" content="For someone you like to please">
+<meta property="og:image" content="https://cheese.michels.world/icons/og-image.png">
+<meta property="og:url" content="https://cheese.michels.world/">
+<meta property="og:type" content="website">
+<meta name="twitter:card" content="summary">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32x32.png">
+<link rel="icon" type="image/png" sizes="16x16" href="/icons/favicon-16x16.png">
+<link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png">
+<link rel="manifest" href="/site.webmanifest">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Say Cheese">
+<link rel="stylesheet" href="style.css">
+<title>Say Cheese</title>
+</head>
+<body>
+
+<header>
+  <div class="brand" id="brand" role="button" tabindex="0" title="Home">
+    <img src="/icons/logo-512.png" alt="" class="brand-logo">
+    <div class="brand-text">
+      <h1>Say Cheese</h1>
+      <p class="brand-sub">For someone you like to please</p>
+    </div>
+  </div>
+  <div class="header-actions">
+    <button class="icon" id="fullscreenBtn" title="Fullscreen"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+    <div class="menu-wrap">
+      <button class="icon" id="menuBtn" title="Menu"><svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.6" class="fill"/><circle cx="12" cy="12" r="1.6" class="fill"/><circle cx="12" cy="19" r="1.6" class="fill"/></svg></button>
+      <div class="dropdown" id="menu" style="display:none">
+        <button id="themeToggle">Light mode</button>
+        <button id="openSettings">Settings</button>
+        <button id="openAbout">About</button>
+      </div>
+    </div>
+  </div>
+</header>
+
+<!-- ============ Start view ============ -->
+<section id="startView">
+  <details class="card sessions" id="sessionsBox" hidden>
+    <summary>Recent sessions <span class="count" id="sessionsCount"></span></summary>
+    <div id="sessionsList"></div>
+  </details>
+
+  <div class="segment" id="sourceToggle">
+    <button type="button" class="seg-btn active" data-mode="images">Photos</button>
+    <button type="button" class="seg-btn" data-mode="files">Files</button>
+  </div>
+  <p class="segment-hint" id="sourceHint">Photo picker — fast, but original file names aren't kept on Android.</p>
+
+  <div class="drop" id="drop">
+    <p><strong>Tap to choose photos</strong><br>or drag and drop them here</p>
+  </div>
+  <p class="hint-center">Everything happens on your device. Nothing is uploaded.</p>
+</section>
+
+<input type="file" id="fileInput" accept="image/*" multiple hidden>
+
+<!-- ============ Editor view ============ -->
+<section id="editorView" hidden>
+  <div class="stage-wrap" id="stageWrap">
+    <div class="stage" id="stage">
+      <canvas id="view"></canvas>
+      <div class="crop-overlay" id="cropOverlay" hidden>
+        <div class="crop-box" id="cropBox">
+          <div class="grid-v"></div><div class="grid-h"></div>
+          <span class="h tl" data-h="tl"></span><span class="h tr" data-h="tr"></span>
+          <span class="h bl" data-h="bl"></span><span class="h br" data-h="br"></span>
+          <span class="h t" data-h="t"></span><span class="h b" data-h="b"></span>
+          <span class="h l" data-h="l"></span><span class="h r" data-h="r"></span>
+        </div>
+      </div>
+      <div class="badge" id="compareBadge" hidden></div>
+      <div class="busy" id="busy" hidden><span></span></div>
+    </div>
+
+    <div class="toolbar">
+      <button class="icon" id="undoBtn" title="Undo"><svg viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg></button>
+      <button class="icon" id="redoBtn" title="Redo"><svg viewBox="0 0 24 24"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg></button>
+      <span class="sep"></span>
+      <button class="icon" id="copyBtn" title="Copy edits"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg></button>
+      <button class="icon" id="pasteBtn" title="Paste edits"><svg viewBox="0 0 24 24"><path d="M9 4h6v3H9z"/><path d="M15 5h3a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h3"/></svg></button>
+      <span class="spacer"></span>
+      <button class="icon" id="pinBtn" title="Pin image"><svg viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M9 3h6l-1 6 4 4v2H6v-2l4-4z"/></svg></button>
+      <button class="icon" id="addBtn" title="Add photos"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+      <button class="icon" id="removeBtn" title="Remove this photo"><svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button>
+    </div>
+  </div>
+
+  <div class="info-box" id="infoBox"></div>
+
+  <div class="strip-wrap" id="stripWrap">
+    <div class="strip" id="strip"></div>
+    <p class="strip-hint" id="stripHint">Tap a photo to compare · double-tap to edit it</p>
+  </div>
+
+  <div class="tabs" id="tabs">
+    <button class="tab active" data-tab="adjust">Adjust</button>
+    <button class="tab" data-tab="filters">Filters</button>
+    <button class="tab" data-tab="crop">Crop</button>
+    <button class="tab" data-tab="export">Export</button>
+  </div>
+
+  <!-- Adjust -->
+  <div class="panel" id="panel-adjust">
+    <div class="chips" id="adjChips"></div>
+    <div class="ruler-block">
+      <div class="ruler-head">
+        <button class="ruler-label" id="adjLabel" title="Tap to reset">Exposure</button>
+        <span class="ruler-value" id="adjValue">0</span>
+      </div>
+      <canvas class="ruler" id="adjRuler"></canvas>
+    </div>
+    <button class="btn ghost small" id="resetAdjBtn">Reset all adjustments</button>
+  </div>
+
+  <!-- Filters -->
+  <div class="panel" id="panel-filters" hidden>
+    <div class="filter-grid" id="filterGrid"></div>
+    <div class="ruler-block" id="strengthBlock">
+      <div class="ruler-head">
+        <button class="ruler-label" id="strengthLabel" title="Tap to reset">Strength</button>
+        <span class="ruler-value" id="strengthValue">100</span>
+      </div>
+      <canvas class="ruler" id="strengthRuler"></canvas>
+    </div>
+    <div class="btn-row">
+      <button class="btn ghost small" id="saveFilterBtn">Save current look as filter</button>
+      <button class="btn ghost small danger" id="deleteFilterBtn" hidden>Delete this filter</button>
+    </div>
+  </div>
+
+  <!-- Crop -->
+  <div class="panel" id="panel-crop" hidden>
+    <div class="chips" id="aspectChips">
+      <button class="chip active" data-aspect="free">Free</button>
+      <button class="chip" data-aspect="orig">Original</button>
+      <button class="chip" data-aspect="1">1:1</button>
+      <button class="chip" data-aspect="1.3333333">4:3</button>
+      <button class="chip" data-aspect="0.75">3:4</button>
+      <button class="chip" data-aspect="1.7777778">16:9</button>
+      <button class="chip" data-aspect="0.5625">9:16</button>
+    </div>
+    <div class="ruler-block">
+      <div class="ruler-head">
+        <button class="ruler-label" id="angleLabel" title="Tap to reset">Straighten</button>
+        <span class="ruler-value" id="angleValue">0.0°</span>
+      </div>
+      <canvas class="ruler" id="angleRuler"></canvas>
+    </div>
+    <div class="btn-row">
+      <button class="btn ghost small" id="rotLeftBtn">⟲ 90°</button>
+      <button class="btn ghost small" id="rotRightBtn">⟳ 90°</button>
+      <button class="btn ghost small" id="flipHBtn">⇋ Flip</button>
+      <button class="btn ghost small" id="flipVBtn">⇵ Flip</button>
+    </div>
+    <button class="btn ghost small" id="resetCropBtn">Reset crop &amp; rotation</button>
+  </div>
+
+  <!-- Export -->
+  <div class="panel" id="panel-export" hidden>
+    <div class="segment" id="scopeToggle">
+      <button type="button" class="seg-btn active" data-scope="one">This photo</button>
+      <button type="button" class="seg-btn" data-scope="all">All photos (<span id="allCount">1</span>)</button>
+    </div>
+    <div class="segment" id="formatToggle">
+      <button type="button" class="seg-btn active" data-format="jpg">JPG</button>
+      <button type="button" class="seg-btn" data-format="png">PNG</button>
+      <button type="button" class="seg-btn" data-format="webp">WebP</button>
+    </div>
+    <div class="ruler-block" id="qualityBlock">
+      <div class="ruler-head">
+        <button class="ruler-label" id="qualityLabel" title="Tap to reset">Quality</button>
+        <span class="ruler-value" id="qualityValue">92%</span>
+      </div>
+      <canvas class="ruler" id="qualityRuler"></canvas>
+    </div>
+    <div class="preview-name" id="namePreview"></div>
+    <button class="btn" id="exportBtn">Save</button>
+    <button class="btn jpg75" id="jpg75Btn">JPG75 is Enough</button>
+    <p class="hint-center small" id="exportHint"></p>
+  </div>
+</section>
+
+<footer>Say Cheese · <span class="ver">v0.1.0</span></footer>
+
+<!-- ============ Modals ============ -->
+<div class="modal-bg" id="pasteModal" hidden>
+  <div class="modal">
+    <h2>Paste edits</h2>
+    <label class="check"><input type="checkbox" id="pasteAdj" checked> Light &amp; color</label>
+    <label class="check"><input type="checkbox" id="pasteFilter" checked> Filter</label>
+    <label class="check"><input type="checkbox" id="pasteGeo"> Crop &amp; rotation</label>
+    <p class="modal-sub">Apply to</p>
+    <div class="segment" id="pasteScope">
+      <button type="button" class="seg-btn active" data-scope="one">This photo</button>
+      <button type="button" class="seg-btn" data-scope="others">All others</button>
+      <button type="button" class="seg-btn" data-scope="all">All</button>
+    </div>
+    <div class="btn-row">
+      <button class="btn ghost" data-close>Cancel</button>
+      <button class="btn" id="pasteApply">Paste</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-bg" id="filterNameModal" hidden>
+  <div class="modal">
+    <h2>Save filter</h2>
+    <input type="text" id="filterNameInput" maxlength="24" placeholder="Name, e.g. Sunday Brunch">
+    <p class="modal-sub">Saves the current light, color and filter settings (not the crop).</p>
+    <div class="btn-row">
+      <button class="btn ghost" data-close>Cancel</button>
+      <button class="btn" id="filterNameSave">Save</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-bg" id="settingsModal" hidden>
+  <div class="modal">
+    <h2>Settings</h2>
+    <div class="set-row"><label for="setUndo">Undo steps</label><input type="number" id="setUndo" min="5" max="200"></div>
+    <div class="set-row"><label for="setPreview">Preview resolution</label>
+      <select id="setPreview"><option value="1280">Fast (1280 px)</option><option value="1600">Balanced (1600 px)</option><option value="2048">Sharp (2048 px)</option></select></div>
+    <div class="set-row"><label for="setFormat">Default format</label>
+      <select id="setFormat"><option value="jpg">JPG</option><option value="png">PNG</option><option value="webp">WebP</option></select></div>
+    <div class="set-row"><label for="setQuality">Default quality (%)</label><input type="number" id="setQuality" min="10" max="100"></div>
+    <div class="set-row"><label for="setMeta">Keep metadata (date, camera, GPS)</label><input type="checkbox" id="setMeta"></div>
+    <div class="set-row"><label for="setZip">Several photos as one ZIP</label><input type="checkbox" id="setZip"></div>
+    <div class="set-row"><label for="setSessions">Sessions to keep</label><input type="number" id="setSessions" min="0" max="10"></div>
+    <p class="modal-sub">Metadata can only be written into JPG files.</p>
+    <div class="btn-row"><button class="btn" data-close>Done</button></div>
+  </div>
+</div>
+
+<div class="modal-bg" id="aboutModal" hidden>
+  <div class="modal about">
+    <img src="/icons/logo-512.png" alt="" class="about-logo">
+    <h2>Say Cheese</h2>
+    <p class="modal-sub">For someone you like to please · <span class="ver">v0.1.0</span></p>
+    <p>Edit photos right in your browser: light, color, filters, crop and straighten, copy edits to other photos and save them all at once.</p>
+    <p>Press and hold the photo to see the original — or the photo you picked in the row below for comparing.</p>
+    <p class="small">Privacy: everything runs on your device. No photo is uploaded, no tracking. Your last sessions are stored only in this browser.</p>
+    <div class="btn-row"><button class="btn" data-close>Close</button></div>
+  </div>
+</div>
+
+<div class="toast" id="toast" hidden></div>
+
+<script src="app.js"></script>
+</body>
+</html>
