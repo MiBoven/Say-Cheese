@@ -113,7 +113,13 @@ body.dragging #editorView .stage { outline: 2px dashed var(--accent); outline-of
   -webkit-touch-callout: none;
 }
 .stage-wrap.pinned .stage { height: min(40vh, 380px); }
-.stage canvas#view { width: 100%; height: 100%; object-fit: contain; display: block; }
+.stage canvas#view { width: 100%; height: 100%; object-fit: contain; display: block; transform-origin: 50% 50%; will-change: transform; }
+.stage canvas#detail { position: absolute; pointer-events: none; }
+.zoom-btn {
+  position: absolute; right: 10px; bottom: 10px; background: rgba(0,0,0,.65); color: #fff; border: none;
+  font-size: 12.5px; font-weight: 700; padding: 6px 10px; border-radius: 999px; cursor: pointer;
+}
+.zoom-btn::after { content: " ⤢"; }
 .badge {
   position: absolute; top: 10px; left: 10px; background: rgba(0,0,0,.65); color: #fff;
   font-size: 12px; font-weight: 600; padding: 4px 9px; border-radius: 999px; pointer-events: none;
@@ -273,3 +279,26 @@ input[type=text], input[type=number], select {
 
 /* Fullscreen: give the stage more room */
 :fullscreen body, body.fs { max-width: 100%; }
+
+/* Export toggle */
+.export-toggle { display: flex; align-items: center; justify-content: center; gap: 8px; margin-top: 4px; }
+.export-toggle .chev { transition: transform .2s; display: inline-block; }
+.export-toggle[aria-expanded="true"] .chev { transform: rotate(180deg); }
+.export-panel { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 12px; }
+.export-panel .ruler-block { background: var(--surface-2); }
+
+/* Metadata editor */
+.info-box { cursor: pointer; user-select: none; -webkit-user-select: none; }
+.meta-row { border-bottom: 1px solid var(--border); padding: 8px 0; }
+.meta-head { display: flex; align-items: center; gap: 8px; }
+.meta-head .lbl { flex: 0 0 38%; font-size: 13px; color: var(--text-secondary); }
+.meta-head .val { flex: 1; min-width: 0; font-size: 13.5px; word-break: break-word; }
+.meta-head .val.empty { color: var(--text-secondary); opacity: .6; }
+.meta-head .val .ed { color: var(--accent); font-size: 11px; font-weight: 700; margin-left: 6px; }
+.meta-head button.icon { width: 32px; height: 32px; }
+.meta-edit { margin-top: 8px; }
+.meta-edit .row { display: flex; gap: 6px; margin-bottom: 6px; }
+.meta-edit .row > * { flex: 1; min-width: 0; }
+.meta-edit .acts { display: flex; flex-wrap: wrap; gap: 6px; }
+.meta-edit .acts .btn { flex: 1 1 auto; width: auto; margin: 0; }
+.meta-edit .hint { font-size: 11.5px; color: var(--text-secondary); margin: 0 0 6px; }

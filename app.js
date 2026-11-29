@@ -3,7 +3,7 @@
  */
 'use strict';
 
-const APP_VERSION = '0.1.0';
+const APP_VERSION = '0.2.0';
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const clone = (o) => JSON.parse(JSON.stringify(o));
@@ -175,6 +175,7 @@ const Exif = {
     const gg = (t) => this.value(s, s.gps.map[t]);
     const info = {
       make: g0(0x010F), model: g0(0x0110), software: g0(0x0131),
+      description: g0(0x010E), artist: g0(0x013B), copyright: g0(0x8298),
       date: ge(0x9003) || g0(0x0132),
       exposure: ge(0x829A), fnumber: ge(0x829D), iso: ge(0x8827),
       bias: ge(0x9204), flash: ge(0x9209), focal: ge(0x920A),
@@ -189,6 +190,9 @@ const Exif = {
       if (gg(3) === 'W') lo = -lo;
       if (la || lo) info.gps = { lat: la, lon: lo };
     }
+    const alt = gg(6);
+    if (typeof alt === 'number') info.alt = gg(5) === 1 ? -alt : alt;
+    for (const k in info) if (info[k] == null || info[k] === '') delete info[k];
     return info;
   },
 
@@ -215,6 +219,114 @@ const Exif = {
     if (s.ifd0.end > 0 && s.ifd0.end + 4 <= v.byteLength) v.setUint32(s.ifd0.end, 0, little);
     setNum(s.exif.map[0xA002], w);
     setNum(s.exif.map[0xA003], h);
+    return out;
+  },
+
+  // Build a fresh APP1 segment: all standard tags of the original (MakerNote and
+  // thumbnail dropped, as their internal offsets would break), with overrides.
+  // ov: { key: value } — value null removes the tag.
+  build(seg, ov, w, h) {
+    let little = true;
+    const ifds = { ifd0: new Map(), exif: new Map(), gps: new Map() };
+    const SKIP = { ifd0: [0x8769, 0x8825, 0x0201, 0x0202, 0x0112], exif: [0x927C, 0xA005, 0xA002, 0xA003], gps: [] };
+    const s = seg && this.struct(seg);
+    if (s) {
+      little = s.little;
+      for (const name of ['ifd0', 'exif', 'gps']) {
+        for (const [tag, e] of Object.entries(s[name].map)) {
+          const t = +tag;
+          if (SKIP[name].includes(t)) continue;
+          const type = s.u16(e + 2), count = s.u32(e + 4);
+          const size = ({ 1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8 }[type] || 1) * count;
+          const p = size <= 4 ? e + 8 : s.tiff + s.u32(e + 8);
+          if (p + size > s.v.byteLength || size > 60000) continue;
+          ifds[name].set(t, { type, count, bytes: new Uint8Array(seg.buffer, seg.byteOffset + p, size).slice() });
+        }
+      }
+    }
+    const enc = (type, vals) => {
+      if (type === 2) { const b = new TextEncoder().encode(String(vals) + '\0'); return { type, count: b.length, bytes: b }; }
+      const arr = Array.isArray(vals) ? vals : [vals];
+      const sz = { 1: 1, 3: 2, 4: 4, 5: 8, 10: 8 }[type];
+      const b = new Uint8Array(sz * arr.length), dv = new DataView(b.buffer);
+      arr.forEach((v, i) => {
+        const o = i * sz;
+        if (type === 1) dv.setUint8(o, v);
+        else if (type === 3) dv.setUint16(o, v, little);
+        else if (type === 4) dv.setUint32(o, v, little);
+        else { const [n, d] = v; if (type === 5) { dv.setUint32(o, n, little); dv.setUint32(o + 4, d, little); } else { dv.setInt32(o, n, little); dv.setInt32(o + 4, d, little); } }
+      });
+      return { type, count: arr.length, bytes: b };
+    };
+    const rat = (x, den = 10000) => {
+      const g = (a, b) => (b ? g(b, a % b) : a);
+      let n = Math.round(Math.abs(x) * den), d = den;
+      const k = g(n, d) || 1; n /= k; d /= k;
+      return [x < 0 ? -n : n, d];
+    };
+    const put = (ifd, tag, entry) => { if (entry) ifds[ifd].set(tag, entry); else ifds[ifd].delete(tag); };
+    const has = (k) => Object.prototype.hasOwnProperty.call(ov, k);
+    const txt = { make: ['ifd0', 0x010F], model: ['ifd0', 0x0110], software: ['ifd0', 0x0131], description: ['ifd0', 0x010E], artist: ['ifd0', 0x013B], copyright: ['ifd0', 0x8298], lens: ['exif', 0xA434] };
+    for (const k in txt) if (has(k)) put(txt[k][0], txt[k][1], ov[k] == null ? null : enc(2, ov[k]));
+    if (has('date')) for (const [i, t] of [['exif', 0x9003], ['exif', 0x9004], ['ifd0', 0x0132]]) put(i, t, ov.date == null ? null : enc(2, ov.date));
+    if (has('fnumber')) put('exif', 0x829D, ov.fnumber == null ? null : enc(5, [rat(ov.fnumber, 100)]));
+    if (has('exposure')) put('exif', 0x829A, ov.exposure == null ? null : enc(5, [ov.exposure < 1 ? [1, Math.round(1 / ov.exposure)] : rat(ov.exposure, 10)]));
+    if (has('iso')) put('exif', 0x8827, ov.iso == null ? null : enc(3, Math.min(65535, Math.round(ov.iso))));
+    if (has('focal')) put('exif', 0x920A, ov.focal == null ? null : enc(5, [rat(ov.focal, 100)]));
+    if (has('focal35')) put('exif', 0xA405, ov.focal35 == null ? null : enc(3, Math.round(ov.focal35)));
+    if (has('bias')) put('exif', 0x9204, ov.bias == null ? null : enc(10, [rat(ov.bias, 100)]));
+    if (has('flash')) put('exif', 0x9209, ov.flash == null ? null : enc(3, ov.flash));
+    if (has('wb')) put('exif', 0xA403, ov.wb == null ? null : enc(3, ov.wb));
+    if (has('gps')) {
+      [1, 2, 3, 4].forEach((t) => ifds.gps.delete(t));
+      if (ov.gps) {
+        const dms = (x) => { x = Math.abs(x); const d = Math.floor(x), mf = (x - d) * 60, m = Math.floor(mf); return [[d, 1], [m, 1], rat((mf - m) * 60, 1000)]; };
+        put('gps', 0, enc(1, [2, 3, 0, 0]));
+        put('gps', 1, enc(2, ov.gps.lat < 0 ? 'S' : 'N')); put('gps', 2, enc(5, dms(ov.gps.lat)));
+        put('gps', 3, enc(2, ov.gps.lon < 0 ? 'W' : 'E')); put('gps', 4, enc(5, dms(ov.gps.lon)));
+      }
+    }
+    if (has('alt')) {
+      if (ov.alt == null) { ifds.gps.delete(5); ifds.gps.delete(6); }
+      else { put('gps', 5, enc(1, [ov.alt < 0 ? 1 : 0])); put('gps', 6, enc(5, [rat(ov.alt, 100)])); }
+    }
+    if ([...ifds.gps.keys()].every((t) => t === 0)) ifds.gps.clear();
+    put('ifd0', 0x0112, enc(3, 1));
+    if (w && h) { put('exif', 0xA002, enc(4, w)); put('exif', 0xA003, enc(4, h)); }
+    // layout
+    const ptr = () => ({ type: 4, count: 1, bytes: new Uint8Array(4) });
+    if (ifds.exif.size) ifds.ifd0.set(0x8769, ptr()); else ifds.ifd0.delete(0x8769);
+    if (ifds.gps.size) ifds.ifd0.set(0x8825, ptr()); else ifds.ifd0.delete(0x8825);
+    const even = (n) => n + (n & 1);
+    const blockSize = (m) => 2 + m.size * 12 + 4 + [...m.values()].reduce((a, e) => a + (e.bytes.length > 4 ? even(e.bytes.length) : 0), 0);
+    const order = ['ifd0', 'exif', 'gps'].filter((n) => n === 'ifd0' || ifds[n].size);
+    const offs = {};
+    let off = 8;
+    for (const n of order) { offs[n] = off; off += blockSize(ifds[n]); }
+    const setPtr = (tag, val) => { const e = ifds.ifd0.get(tag); if (e) new DataView(e.bytes.buffer).setUint32(0, val, little); };
+    setPtr(0x8769, offs.exif); setPtr(0x8825, offs.gps);
+    const total = off;
+    if (total + 8 > 65535) return null;
+    const out = new Uint8Array(4 + 6 + total);
+    const dv = new DataView(out.buffer);
+    dv.setUint16(0, 0xFFE1); dv.setUint16(2, total + 8);
+    out.set([0x45, 0x78, 0x69, 0x66, 0, 0], 4);
+    const T = 10;
+    out.set(little ? [0x49, 0x49] : [0x4D, 0x4D], T);
+    dv.setUint16(T + 2, 42, little); dv.setUint32(T + 4, 8, little);
+    for (const n of order) {
+      const m = ifds[n], start = offs[n];
+      const tags = [...m.keys()].sort((a, b) => a - b);
+      let data = start + 2 + tags.length * 12 + 4;
+      dv.setUint16(T + start, tags.length, little);
+      tags.forEach((tag, i) => {
+        const e = m.get(tag), p = T + start + 2 + i * 12;
+        dv.setUint16(p, tag, little); dv.setUint16(p + 2, e.type, little); dv.setUint32(p + 4, e.count, little);
+        if (e.bytes.length <= 4) out.set(e.bytes, p + 8);
+        else { dv.setUint32(p + 8, data, little); out.set(e.bytes, T + data); data += even(e.bytes.length); }
+      });
+      dv.setUint32(T + start + 2 + tags.length * 12, 0, little);
+    }
     return out;
   },
 
@@ -277,6 +389,47 @@ function makeZip(files) {
   end.setUint16(8, files.length, true); end.setUint16(10, files.length, true);
   end.setUint32(12, cdSize, true); end.setUint32(16, offset, true);
   return new Blob([...parts, ...central, end.buffer], { type: 'application/zip' });
+}
+
+/* ZIP reader — stored + deflate (via the browser's DecompressionStream) */
+const MIME_BY_EXT = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', avif: 'image/avif', gif: 'image/gif', bmp: 'image/bmp', heic: 'image/heic', heif: 'image/heif', tif: 'image/tiff', tiff: 'image/tiff' };
+const isZip = (f) => /zip/i.test(f.type || '') || /\.zip$/i.test(f.name || '');
+async function unzipImages(file) {
+  const buf = new Uint8Array(await file.arrayBuffer());
+  const v = new DataView(buf.buffer);
+  let eocd = -1;
+  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) {
+    if (v.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error('Not a valid ZIP file');
+  const n = v.getUint16(eocd + 10, true);
+  let p = v.getUint32(eocd + 16, true);
+  const out = [];
+  let skipped = 0;
+  const dec = new TextDecoder();
+  for (let k = 0; k < n && v.getUint32(p, true) === 0x02014b50; k++) {
+    const flags = v.getUint16(p + 8, true), method = v.getUint16(p + 10, true);
+    const time = v.getUint16(p + 12, true), date = v.getUint16(p + 14, true);
+    const csize = v.getUint32(p + 20, true);
+    const nlen = v.getUint16(p + 28, true), elen = v.getUint16(p + 30, true), clen = v.getUint16(p + 32, true);
+    const lho = v.getUint32(p + 42, true);
+    const path = dec.decode(buf.subarray(p + 46, p + 46 + nlen));
+    p += 46 + nlen + elen + clen;
+    const base = path.split('/').pop();
+    if (!base || path.includes('__MACOSX') || base.startsWith('.')) continue;
+    const ext = (base.match(/\.([^.]+)$/) || [])[1];
+    if (!ext || !MIME_BY_EXT[ext.toLowerCase()]) continue;
+    if ((flags & 1) || csize === 0xFFFFFFFF || (method !== 0 && method !== 8)) { skipped++; continue; }
+    const start = lho + 30 + v.getUint16(lho + 26, true) + v.getUint16(lho + 28, true);
+    let data = buf.subarray(start, start + csize);
+    if (method === 8) {
+      if (typeof DecompressionStream === 'undefined') { skipped++; continue; }
+      data = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
+    }
+    const lm = new Date(((date >> 9) & 127) + 1980, ((date >> 5) & 15) - 1, date & 31, (time >> 11) & 31, (time >> 5) & 63, (time & 31) * 2).getTime();
+    out.push(new File([data], base, { type: MIME_BY_EXT[ext.toLowerCase()], lastModified: lm }));
+  }
+  return { files: out, skipped };
 }
 
 /* =========================================================
@@ -349,7 +502,8 @@ const FILTERS = [
 const defaultEdits = () => ({
   adj: Object.fromEntries(TOOLS.map((t) => [t.k, 0])),
   filter: { id: 'none', strength: 100 },
-  geo: { rot: 0, flipH: false, flipV: false, angle: 0, crop: null, aspect: 'free' }
+  geo: { rot: 0, flipH: false, flipV: false, angle: 0, crop: null, aspect: 'free' },
+  meta: {}
 });
 
 let ownFilters = [];
@@ -413,7 +567,7 @@ function toneLUT(p) {
 }
 
 // src/dst: Uint8ClampedArray RGBA, same size. sharpScale ~ preview/full ratio.
-function processPixels(src, dst, w, h, p, sharpScale = 1) {
+function processPixels(src, dst, w, h, p, sharpScale = 1, frame = null) {
   const lut = toneLUT(p);
   const t = p.temperature / 100, ti = p.tint / 100;
   const rM = (1 + 0.2 * t) * (1 + 0.04 * ti), gM = 1 - 0.12 * ti, bM = (1 - 0.2 * t) * (1 + 0.04 * ti);
@@ -423,11 +577,12 @@ function processPixels(src, dst, w, h, p, sharpScale = 1) {
   if (p.splitSh && p.splitSh[1]) { const c = hueRGB(p.splitSh[0]); const a = p.splitSh[1] / 100 * 0.3; shC = [(c[0] - 0.5) * a, (c[1] - 0.5) * a, (c[2] - 0.5) * a]; }
   if (p.splitHi && p.splitHi[1]) { const c = hueRGB(p.splitHi[0]); const a = p.splitHi[1] / 100 * 0.25; hiC = [(c[0] - 0.5) * a, (c[1] - 0.5) * a, (c[2] - 0.5) * a]; }
   const vig = p.vignette / 100;
-  const cx = (w - 1) / 2 || 1, cy = (h - 1) / 2 || 1;
+  const cx = ((frame ? frame.fw : w) - 1) / 2 || 1, cy = ((frame ? frame.fh : h) - 1) / 2 || 1;
+  const ox = frame ? frame.ox : 0, oy = frame ? frame.oy : 0;
   const inv = 1 / 255;
   let i = 0;
   for (let y = 0; y < h; y++) {
-    const dy = (y - cy) / cy, dy2 = dy * dy;
+    const dy = (y + oy - cy) / cy, dy2 = dy * dy;
     for (let x = 0; x < w; x++, i += 4) {
       let r = src[i] * inv * rM, g = src[i + 1] * inv * gM, b = src[i + 2] * inv * bM;
       const L = 0.2126 * r + 0.7152 * g + 0.0722 * b;
@@ -448,7 +603,7 @@ function processPixels(src, dst, w, h, p, sharpScale = 1) {
       if (shC) { const ws = (1 - NL) * (1 - NL); r += shC[0] * ws; g += shC[1] * ws; b += shC[2] * ws; }
       if (hiC) { const wh = NL * NL; r += hiC[0] * wh; g += hiC[1] * wh; b += hiC[2] * wh; }
       if (vig) {
-        const dx = (x - cx) / cx;
+        const dx = (x + ox - cx) / cx;
         const wv = smooth(0.45, 1.0, Math.sqrt(dx * dx + dy2) * 0.7071);
         if (wv) {
           if (vig > 0) { const k = 1 - vig * 0.7 * wv; r *= k; g *= k; b *= k; }
@@ -488,11 +643,13 @@ function drawGeometry(src, sw, sh, geo, opts = {}) {
   const crop = opts.full || !geo.crop ? { x: 0, y: 0, w: 1, h: 1 } : geo.crop;
   const cw = Math.max(1, Math.round(crop.w * W)), ch = Math.max(1, Math.round(crop.h * H));
   const c = document.createElement('canvas');
-  c.width = cw; c.height = ch;
+  const r = opts.region; // optional sub-area of the result (normalised) rendered at ow x oh
+  c.width = r ? opts.ow : cw; c.height = r ? opts.oh : ch;
   const ctx = c.getContext('2d', { willReadFrequently: true });
-  if (opts.bg) { ctx.fillStyle = opts.bg; ctx.fillRect(0, 0, cw, ch); }
+  if (opts.bg) { ctx.fillStyle = opts.bg; ctx.fillRect(0, 0, c.width, c.height); }
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
+  if (r) { ctx.scale(opts.ow / (r.w * cw), opts.oh / (r.h * ch)); ctx.translate(-r.x * cw, -r.y * ch); }
   ctx.translate(-crop.x * W + W / 2, -crop.y * H + H / 2);
   ctx.rotate(a);
   ctx.scale(s * (geo.flipH ? -1 : 1), s * (geo.flipV ? -1 : 1));
@@ -667,8 +824,16 @@ async function ensurePreview(item) {
 }
 
 async function addFiles(fileList, opts = {}) {
-  const files = Array.from(fileList).filter(isImage);
-  if (!files.length) { toast('Please choose image files.'); return; }
+  const files = [];
+  let zipSkipped = 0;
+  for (const f of Array.from(fileList)) {
+    if (isZip(f)) {
+      try { const r = await unzipImages(f); files.push(...r.files); zipSkipped += r.skipped; }
+      catch (e) { toast(`"${f.name}" could not be read as ZIP.`); }
+    } else if (isImage(f)) files.push(f);
+  }
+  if (zipSkipped) toast(`${zipSkipped} file(s) in the ZIP were skipped (encrypted or unsupported).`, 4000);
+  if (!files.length) { if (!zipSkipped) toast('Please choose photos or a ZIP with photos.'); return; }
   showBusy(true);
   let added = 0, failed = 0;
   const startEmpty = items.length === 0;
@@ -734,12 +899,13 @@ async function goHome() {
 const fileInput = $('fileInput');
 const SOURCE_HINTS = {
   images: "Photo picker — fast, but original file names aren't kept on Android.",
-  files: 'File browser — pick "Files"/"My Files" (not Google Photos) to keep original file names.'
+  files: 'File browser — keeps file names; ZIPs work too. Browse via Internal storage → DCIM to keep GPS data.'
 };
 let sourceMode = 'images';
 segment($('sourceToggle'), 'mode', (m) => {
   sourceMode = m;
-  fileInput.accept = m === 'files' ? '*/*' : 'image/*';
+  // Images + ZIP only (no */*): */* makes Android offer audio recording and ask for the microphone
+  fileInput.accept = m === 'files' ? 'image/*,.zip,application/zip,application/x-zip-compressed' : 'image/*';
   $('sourceHint').textContent = SOURCE_HINTS[m];
 });
 $('drop').addEventListener('click', () => fileInput.click());
@@ -816,27 +982,166 @@ function renderNow(item) {
   if (!showingAlt) putView(data);
   if (tab === 'crop') layoutCrop();
   scheduleThumb(item);
+  scheduleDetail();
 }
 function putView(data) {
   if (view.width !== data.width || view.height !== data.height) { view.width = data.width; view.height = data.height; }
   vctx.putImageData(data, 0, 0);
 }
 
-/* ---------- Hold to compare ---------- */
+/* ---------- Zoom, pan, hold to compare ---------- */
 const stage = $('stage');
-let holdTimer = null;
+const zoom = { z: 1, tx: 0, ty: 0 };
+const ZMAX = 8;
+function fitSize() {
+  const sr = stage.getBoundingClientRect();
+  const s = Math.min(sr.width / view.width, sr.height / view.height);
+  return { sr, fw: view.width * s, fh: view.height * s };
+}
+function clampPan() {
+  const { sr, fw, fh } = fitSize();
+  const mx = Math.max(0, (zoom.z * fw - sr.width) / 2), my = Math.max(0, (zoom.z * fh - sr.height) / 2);
+  zoom.tx = clamp(zoom.tx, -mx, mx); zoom.ty = clamp(zoom.ty, -my, my);
+}
+function applyZoom() {
+  if (zoom.z <= 1.001) { zoom.z = 1; zoom.tx = 0; zoom.ty = 0; }
+  clampPan();
+  view.style.transform = zoom.z === 1 ? '' : `translate(${zoom.tx}px, ${zoom.ty}px) scale(${zoom.z})`;
+  const zb = $('zoomBtn');
+  zb.hidden = zoom.z === 1;
+  zb.textContent = zoom.z.toFixed(1) + '×';
+  scheduleDetail();
+}
+// px/py: point relative to the stage centre that should stay in place
+function zoomAt(z2, px, py) {
+  z2 = clamp(z2, 1, ZMAX);
+  const k = z2 / zoom.z;
+  zoom.tx = px - (px - zoom.tx) * k; zoom.ty = py - (py - zoom.ty) * k;
+  zoom.z = z2;
+  applyZoom();
+}
+function resetZoom() { zoom.z = 1; zoom.tx = 0; zoom.ty = 0; applyZoom(); }
+$('zoomBtn').addEventListener('click', (e) => { e.stopPropagation(); resetZoom(); });
+$('zoomBtn').addEventListener('pointerdown', (e) => e.stopPropagation());
+
+const rel = (e) => { const r = stage.getBoundingClientRect(); return { x: e.clientX - r.left - r.width / 2, y: e.clientY - r.top - r.height / 2 }; };
+const pts = new Map();
+let gest = null, holdTimer = null, lastTap = { t: 0, x: 0, y: 0 };
 stage.addEventListener('pointerdown', (e) => {
-  if (tab === 'crop' || e.target.closest('.crop-overlay')) return;
-  clearTimeout(holdTimer);
-  holdTimer = setTimeout(() => showAlt(), 110);
+  if (tab === 'crop' || e.target.closest('.crop-overlay') || !cur()) return;
+  stage.setPointerCapture(e.pointerId);
+  pts.set(e.pointerId, rel(e));
+  if (pts.size === 1) {
+    const p = rel(e);
+    gest = { mode: 'one', x0: p.x, y0: p.y, tx0: zoom.tx, ty0: zoom.ty, moved: false, t0: Date.now() };
+    clearTimeout(holdTimer);
+    holdTimer = setTimeout(() => { if (gest && !gest.moved) showAlt(); }, 110);
+  } else if (pts.size === 2) {
+    clearTimeout(holdTimer);
+    const [a, b] = [...pts.values()];
+    gest = { mode: 'pinch', d0: Math.hypot(a.x - b.x, a.y - b.y) || 1, z0: zoom.z, m0: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, tx0: zoom.tx, ty0: zoom.ty, moved: true };
+  }
 });
-['pointerup', 'pointercancel', 'pointerleave'].forEach((ev) => stage.addEventListener(ev, hideAlt));
+stage.addEventListener('pointermove', (e) => {
+  if (!pts.has(e.pointerId) || !gest) return;
+  pts.set(e.pointerId, rel(e));
+  if (gest.mode === 'pinch' && pts.size >= 2) {
+    const [a, b] = [...pts.values()];
+    const d = Math.hypot(a.x - b.x, a.y - b.y);
+    const m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    const z2 = clamp(gest.z0 * d / gest.d0, 1, ZMAX), k = z2 / gest.z0;
+    zoom.z = z2;
+    zoom.tx = m.x - (gest.m0.x - gest.tx0) * k; zoom.ty = m.y - (gest.m0.y - gest.ty0) * k;
+    applyZoom();
+  } else if (gest.mode === 'one') {
+    const p = pts.get(e.pointerId);
+    const dx = p.x - gest.x0, dy = p.y - gest.y0;
+    if (!gest.moved && Math.hypot(dx, dy) > 6) { gest.moved = true; clearTimeout(holdTimer); }
+    if (gest.moved && zoom.z > 1) { zoom.tx = gest.tx0 + dx; zoom.ty = gest.ty0 + dy; applyZoom(); }
+  }
+});
+function pointerEnd(e) {
+  if (!pts.has(e.pointerId)) return;
+  const p = pts.get(e.pointerId);
+  pts.delete(e.pointerId);
+  if (gest && gest.mode === 'pinch') {
+    if (pts.size === 1) { const q = [...pts.values()][0]; gest = { mode: 'one', x0: q.x, y0: q.y, tx0: zoom.tx, ty0: zoom.ty, moved: true, t0: 0 }; }
+    else if (!pts.size) gest = null;
+    return;
+  }
+  if (pts.size) return;
+  clearTimeout(holdTimer);
+  const tap = gest && !gest.moved && Date.now() - gest.t0 < 250;
+  gest = null;
+  hideAlt();
+  if (e.type !== 'pointerup' || !tap) return;
+  const now = Date.now();
+  if (now - lastTap.t < 320 && Math.hypot(p.x - lastTap.x, p.y - lastTap.y) < 30) {
+    lastTap.t = 0;
+    if (zoom.z < ZMAX) zoomAt(Math.min(ZMAX, zoom.z * 2), p.x, p.y); // double-tap: zoom in (reset via the × button or zooming out)
+  } else lastTap = { t: now, x: p.x, y: p.y };
+}
+stage.addEventListener('pointerup', pointerEnd);
+stage.addEventListener('pointercancel', pointerEnd);
+stage.addEventListener('wheel', (e) => {
+  if (tab === 'crop' || !cur()) return;
+  e.preventDefault();
+  const p = rel(e);
+  zoomAt(zoom.z * Math.exp(-e.deltaY * 0.0018), p.x, p.y);
+}, { passive: false });
 stage.addEventListener('contextmenu', (e) => e.preventDefault());
+window.addEventListener('resize', () => { if (zoom.z > 1) applyZoom(); });
+
+/* Sharp detail: when zoomed in, the visible part is re-rendered from the original */
+const detail = $('detail');
+let detailTimer = null, detailToken = 0;
+function scheduleDetail() {
+  clearTimeout(detailTimer);
+  detailToken++;
+  detail.hidden = true;
+  if (zoom.z < 2 || tab === 'crop' || showingAlt || pending || !cur()) return;
+  detailTimer = setTimeout(renderDetail, 280);
+}
+async function renderDetail() {
+  const item = cur(); if (!item) return;
+  const token = ++detailToken;
+  const { sr, fw, fh } = fitSize();
+  const dispW = zoom.z * fw, dispH = zoom.z * fh;
+  const left = sr.width / 2 + zoom.tx - dispW / 2, top = sr.height / 2 + zoom.ty - dispH / 2;
+  const x0 = clamp(-left / dispW, 0, 1), x1 = clamp((sr.width - left) / dispW, 0, 1);
+  const y0 = clamp(-top / dispH, 0, 1), y1 = clamp((sr.height - top) / dispH, 0, 1);
+  if (x1 - x0 < 0.001 || y1 - y0 < 0.001) return;
+  if (!item.fullBmp) {
+    item.fullBmp = await decode(item.file);
+    if (token !== detailToken || cur() !== item) return;
+  }
+  const bmp = item.fullBmp, geo = item.edits.geo;
+  const { W, H } = geoDims(bmp.width, bmp.height, geo);
+  const c = geo.crop || { x: 0, y: 0, w: 1, h: 1 };
+  const regW = (x1 - x0) * c.w * W, regH = (y1 - y0) * c.h * H; // original pixels in view
+  const dpr = window.devicePixelRatio || 1;
+  let ow = (x1 - x0) * dispW * dpr, oh = (y1 - y0) * dispH * dpr;
+  const k = Math.min(1, regW / ow, 2600 / Math.max(ow, oh)); // never upscale beyond the original
+  ow = Math.max(1, Math.round(ow * k)); oh = Math.max(1, Math.round(oh * k));
+  await new Promise((r) => setTimeout(r, 0));
+  if (token !== detailToken) return;
+  const g = drawGeometry(bmp, bmp.width, bmp.height, geo, { region: { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }, ow, oh });
+  const ctx = g.getContext('2d');
+  const d = ctx.getImageData(0, 0, ow, oh);
+  const FW = ow / (x1 - x0), FH = oh / (y1 - y0);
+  processPixels(d.data, d.data, ow, oh, effectiveParams(item.edits), ow / regW, { fw: FW, fh: FH, ox: x0 * FW, oy: y0 * FH });
+  if (token !== detailToken || showingAlt) return;
+  detail.width = ow; detail.height = oh;
+  detail.getContext('2d').putImageData(d, 0, 0);
+  Object.assign(detail.style, { left: left + x0 * dispW + 'px', top: top + y0 * dispH + 'px', width: (x1 - x0) * dispW + 'px', height: (y1 - y0) * dispH + 'px' });
+  detail.hidden = false;
+}
 
 async function showAlt() {
   const item = cur();
   if (!item) return;
   showingAlt = true;
+  detail.style.visibility = 'hidden';
   const badge = $('compareBadge');
   const other = compareUid && compareUid !== curUid ? byUid(compareUid) : null;
   if (other) {
@@ -864,6 +1169,8 @@ function hideAlt() {
   showingAlt = false;
   $('compareBadge').hidden = true;
   if (lastRender) putView(lastRender);
+  detail.style.visibility = '';
+  if (detail.hidden) scheduleDetail();
 }
 
 /* =========================================================
@@ -931,7 +1238,10 @@ $('strip').addEventListener('click', (e) => {
 
 function selectItem(uid, force) {
   if (uid === curUid && !force) return;
+  const prev = cur();
+  if (prev && prev.uid !== uid && prev.fullBmp) { if (prev.fullBmp.close) prev.fullBmp.close(); prev.fullBmp = null; }
   curUid = uid;
+  resetZoom();
   if (compareUid === uid) compareUid = null;
   updateStripMarks();
   syncPanels();
@@ -973,7 +1283,7 @@ const WB = { 0: 'Auto', 1: 'Manual' };
 function renderInfo() {
   const item = cur(), box = $('infoBox');
   if (!item) { box.innerHTML = ''; return; }
-  const i = item.info || {};
+  const i = metaOf(item);
   const cam = [i.make && !(i.model || '').toLowerCase().startsWith((i.make || '').toLowerCase()) ? i.make : '', i.model].filter(Boolean).join(' ');
   const shot = [
     i.fnumber ? 'f/' + (+i.fnumber).toFixed(1).replace(/\.0$/, '') : '',
@@ -992,12 +1302,16 @@ function renderInfo() {
   if (i.flash != null) more.push('Flash: <b>' + (i.flash & 1 ? 'fired' : 'off') + '</b>');
   if (i.wb != null) more.push('White balance: <b>' + (WB[i.wb] || i.wb) + '</b>');
   if (i.bias) more.push('Exposure comp.: <b>' + (i.bias > 0 ? '+' : '') + (Math.round(i.bias * 10) / 10) + ' EV</b>');
-  if (i.gps) more.push('Location: <b>' + i.gps.lat.toFixed(5) + ', ' + i.gps.lon.toFixed(5) + '</b>');
+  if (i.gps) more.push('Location: <b>' + i.gps.lat.toFixed(5) + ', ' + i.gps.lon.toFixed(5) + '</b>' + (i.alt != null ? ' · ' + Math.round(i.alt) + ' m' : ''));
+  if (i.artist) more.push('Artist: <b>' + esc(i.artist) + '</b>');
+  if (i.copyright) more.push('Copyright: <b>' + esc(i.copyright) + '</b>');
   if (i.software) more.push('Software: <b>' + esc(i.software) + '</b>');
   more.push('File: <b>' + esc(item.name || '—') + '</b>');
+  more.push('<i>Double-tap this box to view and edit all metadata.</i>');
+  const edited = Object.keys(item.edits.meta || {}).length;
   box.innerHTML =
     (cam || shot ? '<div><b>' + esc(cam || 'Camera') + '</b>' + (shot ? ' · ' + shot : '') + '</div>' : '<div><b>No camera data</b></div>') +
-    '<div>' + basic + ' <button class="toggle" id="infoMore">more</button></div>' +
+    '<div>' + basic + (edited ? ' · <b>metadata edited</b>' : '') + ' <button class="toggle" id="infoMore">more</button></div>' +
     '<div class="more">' + more.join('<br>') + '</div>';
   $('infoMore').addEventListener('click', () => {
     box.classList.toggle('open');
@@ -1005,6 +1319,165 @@ function renderInfo() {
   });
   box.classList.remove('open');
 }
+/* =========================================================
+ * Metadata editor (double-tap the info box)
+ * ======================================================= */
+// Effective metadata = original EXIF + per-photo overrides (null = removed)
+function metaOf(item) {
+  const out = Object.assign({}, item.info || {});
+  const ov = (item.edits && item.edits.meta) || {};
+  for (const k in ov) { if (ov[k] == null) delete out[k]; else out[k] = ov[k]; }
+  return out;
+}
+const META_FIELDS = [
+  { k: 'make', n: 'Camera make', t: 'text' },
+  { k: 'model', n: 'Camera model', t: 'text' },
+  { k: 'lens', n: 'Lens', t: 'text' },
+  { k: 'date', n: 'Date taken', t: 'date' },
+  { k: 'fnumber', n: 'Aperture', t: 'num', ph: 'e.g. 1.8' },
+  { k: 'exposure', n: 'Shutter speed', t: 'exposure', ph: 'e.g. 1/120 or 2' },
+  { k: 'iso', n: 'ISO', t: 'int', ph: 'e.g. 100' },
+  { k: 'focal', n: 'Focal length (mm)', t: 'num', ph: 'e.g. 5.4' },
+  { k: 'focal35', n: 'Focal length 35 mm equiv.', t: 'int', ph: 'e.g. 24' },
+  { k: 'bias', n: 'Exposure comp. (EV)', t: 'num', ph: 'e.g. -0.7' },
+  { k: 'flash', n: 'Flash', t: 'select', opts: [[0, 'Did not fire'], [1, 'Fired']] },
+  { k: 'wb', n: 'White balance', t: 'select', opts: [[0, 'Auto'], [1, 'Manual']] },
+  { k: 'gps', n: 'Location (GPS)', t: 'gps', ph: '52.52000, 13.40500' },
+  { k: 'alt', n: 'Altitude (m)', t: 'num', ph: 'e.g. 34' },
+  { k: 'description', n: 'Description', t: 'text' },
+  { k: 'artist', n: 'Artist', t: 'text' },
+  { k: 'copyright', n: 'Copyright', t: 'text' },
+  { k: 'software', n: 'Software', t: 'text' }
+];
+function fmtMeta(f, v) {
+  if (v == null || v === '') return '';
+  switch (f.t) {
+    case 'date': { const d = Exif.parseDate(v); return d ? d.toLocaleString([], { dateStyle: 'medium', timeStyle: 'medium' }) : v; }
+    case 'num': return f.k === 'fnumber' ? 'f/' + (+v).toFixed(1).replace(/\.0$/, '') : String(Math.round(v * 100) / 100);
+    case 'exposure': return fmtExposure(v);
+    case 'select': { const o = f.opts.find((x) => x[0] === (f.k === 'flash' ? v & 1 : v)); return o ? o[1] : String(v); }
+    case 'gps': return v.lat.toFixed(5) + ', ' + v.lon.toFixed(5);
+    default: return String(v);
+  }
+}
+function metaInputValue(f, v) {
+  if (v == null) return '';
+  switch (f.t) {
+    case 'date': { const d = Exif.parseDate(v); return d ? `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}` : ''; }
+    case 'exposure': return v < 1 ? '1/' + Math.round(1 / v) : String(v);
+    case 'gps': return v.lat.toFixed(6) + ', ' + v.lon.toFixed(6);
+    case 'select': return String(f.k === 'flash' ? v & 1 : v);
+    default: return String(v);
+  }
+}
+// Returns the parsed value, null (= remove) or undefined (= invalid)
+function parseMeta(f, raw) {
+  raw = String(raw).trim();
+  if (!raw) return null;
+  const num = (x) => parseFloat(String(x).replace(',', '.'));
+  switch (f.t) {
+    case 'date': { const m = raw.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?/); return m ? `${m[1]}:${m[2]}:${m[3]} ${m[4]}:${m[5]}:${m[6] || '00'}` : undefined; }
+    case 'num': { const v = num(raw); return isFinite(v) ? v : undefined; }
+    case 'int': { const v = Math.round(num(raw)); return isFinite(v) && v >= 0 ? v : undefined; }
+    case 'exposure': {
+      const m = raw.match(/^(\d+(?:[.,]\d+)?)\s*\/\s*(\d+(?:[.,]\d+)?)/);
+      const v = m ? num(m[1]) / num(m[2]) : num(raw);
+      return isFinite(v) && v > 0 ? v : undefined;
+    }
+    case 'select': return parseInt(raw, 10);
+    case 'gps': {
+      const m = raw.match(/(-?\d+(?:\.\d+)?)\s*[,;\s]\s*(-?\d+(?:\.\d+)?)/);
+      if (!m) return undefined;
+      const lat = parseFloat(m[1]), lon = parseFloat(m[2]);
+      return Math.abs(lat) <= 90 && Math.abs(lon) <= 180 ? { lat, lon } : undefined;
+    }
+    default: return raw;
+  }
+}
+let metaOpenKey = null;
+function openMeta() {
+  const it = cur(); if (!it) return;
+  metaOpenKey = null;
+  renderMeta();
+  openModal('metaModal');
+}
+function renderMeta() {
+  const it = cur(); if (!it) return;
+  const m = metaOf(it), ov = it.edits.meta || {};
+  $('metaFile').textContent = (it.name || 'Photo') + (it.seg ? '' : ' · no metadata in the original');
+  const list = $('metaList');
+  list.innerHTML = '';
+  for (const f of META_FIELDS) {
+    const row = document.createElement('div');
+    row.className = 'meta-row';
+    const txt = fmtMeta(f, m[f.k]);
+    const edited = Object.prototype.hasOwnProperty.call(ov, f.k);
+    row.innerHTML = `<div class="meta-head"><span class="lbl">${f.n}</span><span class="val${txt ? '' : ' empty'}">${txt ? esc(txt) : '—'}${edited ? '<span class="ed">EDITED</span>' : ''}</span>` +
+      `<button class="icon" title="Edit"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/></svg></button></div>`;
+    row.querySelector('button').addEventListener('click', () => { metaOpenKey = metaOpenKey === f.k ? null : f.k; renderMeta(); });
+    if (metaOpenKey === f.k) row.appendChild(metaEditor(f, m[f.k], edited));
+    list.appendChild(row);
+  }
+}
+function metaEditor(f, value, edited) {
+  const box = document.createElement('div');
+  box.className = 'meta-edit';
+  let input;
+  if (f.t === 'select') {
+    input = document.createElement('select');
+    input.innerHTML = '<option value="">— (none)</option>' + f.opts.map((o) => `<option value="${o[0]}">${o[1]}</option>`).join('');
+  } else {
+    input = document.createElement('input');
+    input.type = f.t === 'date' ? 'datetime-local' : 'text';
+    if (f.t === 'date') input.step = 1;
+    if (['num', 'int', 'exposure'].includes(f.t)) input.inputMode = 'decimal';
+    input.placeholder = f.ph || '';
+  }
+  input.value = metaInputValue(f, value);
+  const row = document.createElement('div'); row.className = 'row'; row.appendChild(input);
+  box.appendChild(row);
+  if (f.t === 'gps') {
+    const h = document.createElement('p'); h.className = 'hint';
+    h.textContent = 'Latitude, longitude in decimal degrees — e.g. copied from a map app.';
+    box.appendChild(h);
+  }
+  const acts = document.createElement('div'); acts.className = 'acts';
+  const mk = (label, cls, fn) => { const b = document.createElement('button'); b.className = 'btn small ' + cls; b.textContent = label; b.addEventListener('click', fn); acts.appendChild(b); };
+  const read = () => { const v = parseMeta(f, input.value); if (v === undefined) { toast('Please check the value — format not recognised.'); } return v; };
+  mk('Save', '', () => { const v = read(); if (v !== undefined) setMeta(f.k, v, false); });
+  if (items.length > 1) mk('Save for all photos', 'ghost', () => { const v = read(); if (v !== undefined) setMeta(f.k, v, true); });
+  if (value != null) mk('Remove', 'ghost danger', () => setMeta(f.k, null, false));
+  if (edited) mk('Back to original', 'ghost', () => setMeta(f.k, undefined, false));
+  box.appendChild(acts);
+  setTimeout(() => input.focus(), 30);
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') acts.querySelector('.btn').click(); });
+  return box;
+}
+// value: new value | null (remove from file) | undefined (drop the override)
+function setMeta(key, value, all) {
+  const targets = all ? items : [cur()];
+  const changes = [];
+  for (const it of targets) {
+    const before = clone(it.edits);
+    const meta = Object.assign({}, it.edits.meta || {});
+    const orig = it.info ? it.info[key] : undefined;
+    if (value === undefined || JSON.stringify(value) === JSON.stringify(orig == null ? null : orig)) delete meta[key];
+    else meta[key] = value;
+    it.edits.meta = meta;
+    if (JSON.stringify(before) !== JSON.stringify(it.edits)) changes.push({ uid: it.uid, before, after: clone(it.edits) });
+  }
+  metaOpenKey = null;
+  if (changes.length) { pushHistory(changes); renderInfo(); updateNamePreview(); }
+  renderMeta();
+  if (all && changes.length) toast(`Applied to ${changes.length} photo${changes.length === 1 ? '' : 's'}`);
+}
+let infoTap = 0;
+$('infoBox').addEventListener('click', (e) => {
+  if (e.target.closest('.toggle')) return;
+  const now = Date.now();
+  if (now - infoTap < 350) { infoTap = 0; openMeta(); } else infoTap = now;
+});
+
 function esc(s) { return String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
 
 /* =========================================================
@@ -1053,6 +1526,8 @@ function updateHistoryButtons() {
 }
 function afterEditChange(touched) {
   for (const it of touched) { it.cmpKey = null; if (it.uid !== curUid) updateThumb(it); }
+  renderInfo();
+  if (!$('metaModal').hidden) renderMeta();
   if (touched.some((t) => t.uid === curUid)) { syncPanels(); updateFilterThumbs(); requestRender(); }
 }
 
@@ -1135,10 +1610,10 @@ function setTab(t) {
   const wasCrop = tab === 'crop';
   tab = t;
   document.querySelectorAll('.tab').forEach((x) => x.classList.toggle('active', x.dataset.tab === t));
-  ['adjust', 'filters', 'crop', 'export'].forEach((p) => { $('panel-' + p).hidden = p !== t; });
+  ['adjust', 'filters', 'crop'].forEach((p) => { $('panel-' + p).hidden = p !== t; });
   $('cropOverlay').hidden = t !== 'crop';
+  if (t === 'crop') resetZoom();
   if (t === 'filters') updateFilterThumbs();
-  if (t === 'export') updateNamePreview();
   requestAnimationFrame(() => Ruler.redrawAll());
   if (wasCrop !== (t === 'crop')) requestRender();
 }
@@ -1420,6 +1895,15 @@ function syncPanels() { syncAdjust(); syncFilters(); syncCrop(); updateHistoryBu
 /* =========================================================
  * Export
  * ======================================================= */
+$('exportToggle').addEventListener('click', () => {
+  const open = $('panel-export').hidden;
+  $('panel-export').hidden = !open;
+  $('exportToggle').setAttribute('aria-expanded', String(open));
+  if (open) {
+    updateNamePreview();
+    requestAnimationFrame(() => { Ruler.redrawAll(); $('panel-export').scrollIntoView({ block: 'nearest', behavior: 'smooth' }); });
+  }
+});
 let exportScope = 'one', exportFormat = settings.format;
 segment($('scopeToggle'), 'scope', (s) => { exportScope = s; updateNamePreview(); });
 segment($('formatToggle'), 'format', (f) => { exportFormat = f; syncExportUI(); updateNamePreview(); });
@@ -1443,12 +1927,12 @@ function stamp(d, dateSep, mid, timeSep) {
     pad(d.getHours()) + timeSep + pad(d.getMinutes()) + timeSep + pad(d.getSeconds());
 }
 // Keep the original name; numeric-only (Android picker) or missing names
-// become PleasedCheese_YYYY-MM-DD_hh-mm-ss (capture time, else now).
+// become PleasedCheese_YYYYMMDD-hhmmss (capture time incl. edited date, else now).
 function exportBase(item) {
   const base = (item.name || '').replace(/\.[^.]+$/, '').trim();
   if (base && !/^\d+$/.test(base)) return base;
-  const d = (item.info && Exif.parseDate(item.info.date)) || new Date();
-  return 'PleasedCheese_' + stamp(d, '-', '_', '-');
+  const d = Exif.parseDate(metaOf(item).date) || new Date();
+  return 'PleasedCheese_' + stamp(d, '', '-', '');
 }
 function exportNames(list, fmt) {
   const used = new Map();
@@ -1480,7 +1964,13 @@ async function renderFull(item, fmt, quality) {
   ctx.putImageData(d, 0, 0);
   let blob = await new Promise((res) => g.toBlob(res, MIME[fmt], quality / 100));
   if (!blob) throw new Error('Encoding failed');
-  if (fmt === 'jpg' && settings.keepMeta && item.seg) blob = await Exif.insert(blob, Exif.patch(item.seg, g.width, g.height));
+  if (fmt === 'jpg' && settings.keepMeta) {
+    const ov = item.edits.meta || {};
+    let seg = null;
+    if (Object.keys(ov).length) seg = Exif.build(item.seg, ov, g.width, g.height);
+    if (!seg && item.seg) seg = Exif.patch(item.seg, g.width, g.height);
+    if (seg) blob = await Exif.insert(blob, seg);
+  }
   if (fmt === 'webp' && blob.type !== 'image/webp') toast('This browser cannot write WebP — saved as PNG instead.');
   g.width = g.height = 1;
   return blob;
@@ -1508,7 +1998,7 @@ async function doExport(fmt, quality, btn) {
       btn.textContent = list.length > 1 ? `Saving ${i + 1} of ${list.length}…` : 'Saving…';
       await new Promise((r) => setTimeout(r, 0));
       const blob = await renderFull(list[i], fmt, quality);
-      const d = (list[i].info && Exif.parseDate(list[i].info.date)) || new Date(list[i].lastModified);
+      const d = Exif.parseDate(metaOf(list[i]).date) || new Date(list[i].lastModified);
       out.push({ name: names[i], blob, date: d });
     }
     if (out.length > 1 && settings.zip) {

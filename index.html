@@ -59,7 +59,7 @@
   <p class="segment-hint" id="sourceHint">Photo picker — fast, but original file names aren't kept on Android.</p>
 
   <div class="drop" id="drop">
-    <p><strong>Tap to choose photos</strong><br>or drag and drop them here</p>
+    <p><strong>Tap to choose photos</strong><br>or drag and drop them here — ZIP files work too</p>
   </div>
   <p class="hint-center">Everything happens on your device. Nothing is uploaded.</p>
 </section>
@@ -71,6 +71,7 @@
   <div class="stage-wrap" id="stageWrap">
     <div class="stage" id="stage">
       <canvas id="view"></canvas>
+      <canvas id="detail" hidden></canvas>
       <div class="crop-overlay" id="cropOverlay" hidden>
         <div class="crop-box" id="cropBox">
           <div class="grid-v"></div><div class="grid-h"></div>
@@ -81,6 +82,7 @@
         </div>
       </div>
       <div class="badge" id="compareBadge" hidden></div>
+      <button class="zoom-btn" id="zoomBtn" title="Back to full view" hidden>1.0×</button>
       <div class="busy" id="busy" hidden><span></span></div>
     </div>
 
@@ -97,7 +99,7 @@
     </div>
   </div>
 
-  <div class="info-box" id="infoBox"></div>
+  <div class="info-box" id="infoBox" title="Double-tap to view and edit all metadata"></div>
 
   <div class="strip-wrap" id="stripWrap">
     <div class="strip" id="strip"></div>
@@ -108,7 +110,6 @@
     <button class="tab active" data-tab="adjust">Adjust</button>
     <button class="tab" data-tab="filters">Filters</button>
     <button class="tab" data-tab="crop">Crop</button>
-    <button class="tab" data-tab="export">Export</button>
   </div>
 
   <!-- Adjust -->
@@ -168,7 +169,8 @@
   </div>
 
   <!-- Export -->
-  <div class="panel" id="panel-export" hidden>
+  <button class="btn export-toggle" id="exportToggle" aria-expanded="false">Export <span class="chev">▾</span></button>
+  <div class="panel export-panel" id="panel-export" hidden>
     <div class="segment" id="scopeToggle">
       <button type="button" class="seg-btn active" data-scope="one">This photo</button>
       <button type="button" class="seg-btn" data-scope="all">All photos (<span id="allCount">1</span>)</button>
@@ -192,7 +194,7 @@
   </div>
 </section>
 
-<footer>Say Cheese · <span class="ver">v0.1.0</span></footer>
+<footer>Say Cheese · <span class="ver">v0.2.0</span></footer>
 
 <!-- ============ Modals ============ -->
 <div class="modal-bg" id="pasteModal" hidden>
@@ -211,6 +213,16 @@
       <button class="btn ghost" data-close>Cancel</button>
       <button class="btn" id="pasteApply">Paste</button>
     </div>
+  </div>
+</div>
+
+<div class="modal-bg" id="metaModal" hidden>
+  <div class="modal">
+    <h2>Metadata</h2>
+    <p class="modal-sub" id="metaFile"></p>
+    <div id="metaList"></div>
+    <p class="modal-sub">Changes are written into exported JPG files only — your original stays untouched.</p>
+    <div class="btn-row"><button class="btn" data-close>Done</button></div>
   </div>
 </div>
 
@@ -247,9 +259,9 @@
   <div class="modal about">
     <img src="/icons/logo-512.png" alt="" class="about-logo">
     <h2>Say Cheese</h2>
-    <p class="modal-sub">For someone you like to please · <span class="ver">v0.1.0</span></p>
+    <p class="modal-sub">For someone you like to please · <span class="ver">v0.2.0</span></p>
     <p>Edit photos right in your browser: light, color, filters, crop and straighten, copy edits to other photos and save them all at once.</p>
-    <p>Press and hold the photo to see the original — or the photo you picked in the row below for comparing.</p>
+    <p>Press and hold the photo to see the original — or the photo you picked in the row below for comparing. Pinch, scroll or double-tap to zoom in.</p>
     <p class="small">Privacy: everything runs on your device. No photo is uploaded, no tracking. Your last sessions are stored only in this browser.</p>
     <div class="btn-row"><button class="btn" data-close>Close</button></div>
   </div>

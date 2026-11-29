@@ -10,8 +10,10 @@ A privacy-friendly photo editor that runs entirely in your browser. Adjust light
 
 ### Loading photos
 - Tap to choose photos, or drag & drop any image files onto the page (also while editing)
-- **Photos / Files** toggle: the photo picker is fast, but on Android it hides the real file name; the file browser keeps it
-- Share photos from the Android gallery straight to the installed app (Web Share Target)
+- **ZIP files** with photos can be loaded too (picker, drag & drop, share) — folders inside are flattened, other files skipped
+- **Photos / Files** toggle: the photo picker is fast, but on Android it hides the real file name and strips GPS; the file browser keeps the name. The Files mode only accepts images and ZIPs (no `*/*`), so Android no longer offers audio recording / asks for the microphone
+- **Keeping GPS on Android:** a website cannot request `ACCESS_MEDIA_LOCATION` (that's a permission for installed Android apps). Use **Files** and browse via *Internal storage → DCIM → Camera* (not "Images"/"Recent"), turn off "Remove location data" when sharing from the Samsung gallery, or load the photos as a ZIP
+- Share photos (or a ZIP) from the Android gallery straight to the installed app (Web Share Target)
 - Supported: JPG, PNG, WebP, AVIF, GIF, BMP — and HEIC where the browser can decode it (Safari)
 
 ### Editing
@@ -23,6 +25,14 @@ A privacy-friendly photo editor that runs entirely in your browser. Adjust light
 - **Crop**: free or fixed aspect ratio (Original, 1:1, 4:3, 3:4, 16:9, 9:16), drag corners/edges/the whole box, straighten (±45°, auto-zooms so no empty corners), rotate 90°, flip horizontally/vertically
 - **Undo / Redo**: 30 steps by default (adjustable in Settings); Ctrl+Z / Ctrl+Y on desktop
 
+### Zoom
+- **Pinch** with two fingers or use the **mouse wheel** to zoom (1× – 8×), drag with one finger or the mouse to move around
+- **Double-tap / double-click** zooms in 2× at that point
+- The **"2.9× ⤢" button** (bottom right) jumps back to the full view; zooming out stops at 1×
+- From 2× on, the visible part is re-rendered from the **full-resolution original** shortly after you stop moving, so you see real detail
+- Holding the photo while zoomed shows the original/compare photo at the same zoom and position, and it can be moved too
+- Zoom is reset in the Crop tab
+
 ### Comparing
 - **Press and hold the photo** to see the original
 - The photo row below the image: **tap** a photo to mark it for comparing (yellow, "VS") — holding the main photo then shows that photo instead of the original. Tap again to unmark
@@ -33,14 +43,17 @@ A privacy-friendly photo editor that runs entirely in your browser. Adjust light
 - **Copy** the edits of a photo, then **Paste** them — choose what to paste (Light & color, Filter, Crop & rotation — crop is off by default because every photo is different) and where (this photo, all others, all)
 - A paste to several photos is a single undo step
 
-### Info box
+### Info box & metadata editor
 Under the photo: camera, aperture, shutter speed, ISO, focal length, date, size — tap **more** for lens, flash, white balance, exposure compensation, GPS position and file name (when the photo contains this data).
 
+**Double-tap the info box** to open the metadata editor: all common fields are listed, also empty ones — camera make/model, lens, date taken, aperture, shutter speed, ISO, focal length (+35 mm), exposure compensation, flash, white balance, GPS location, altitude, description, artist, copyright, software. Each field has an edit button with **Save**, **Save for all photos**, **Remove** and **Back to original**. GPS is entered as `lat, lon` in decimal degrees (e.g. copied from a map app). Edits are undoable, saved with the session and only written into exported JPGs — the original file is never changed. When metadata was edited, the EXIF block is rebuilt from the standard tags (the manufacturer's MakerNote and the embedded thumbnail are left out, as their internal offsets can't be moved safely); without edits the original block is kept as before. An edited "Date taken" is also used for `PleasedCheese_…` file names.
+
 ### Export
+- The **Export** button below the tools opens the export area (closed by default)
 - **This photo** or **All photos**, as **JPG** (default), PNG or WebP, quality on an infinity scale (default 92 %)
 - **JPG75 is Enough** button: saves as JPG with 75 % quality in one tap
 - Several photos are bundled into one ZIP: `PleasedCheese_YYYYMMDD-hhmmss.zip` (or separate files, see Settings)
-- File names: the original name is kept (with the new extension). Photos without a real name — e.g. the numeric names Android's photo picker hands out (`1000034567.jpg`) — become `PleasedCheese_YYYY-MM-DD_hh-mm-ss`, using the capture time (or the current time if unknown). Duplicates get `_2`, `_3`, …
+- File names: the original name is kept (with the new extension). Photos without a real name — e.g. the numeric names Android's photo picker hands out (`1000034567.jpg`) — become `PleasedCheese_YYYYMMDD-hhmmss`, using the capture time (or the current time if unknown). Duplicates get `_2`, `_3`, …
 - Metadata (date, camera data, **GPS location**) is kept in JPG files; orientation is reset because the pixels are already upright, and the old embedded thumbnail is removed
 
 ### Sessions
@@ -59,7 +72,9 @@ Under the photo: camera, aperture, shutter speed, ISO, focal length, date, size 
 - **Pixel engine** (`processPixels`): white balance (temperature/tint) → a luminance tone curve built as a lookup table (exposure, shadows, highlights, contrast, fade) applied as a ratio to keep colors → saturation/vibrance → mono/sepia/split toning (filters) → vignette → a light unsharp mask. Filters are just recipes on top of these values, scaled by their strength.
 - While a scale is being dragged, the preview is calculated at half size for smooth feedback, then re-rendered sharp.
 - On export, the original file is decoded again at full resolution and runs through the same pipeline. For JPG, the original EXIF (APP1) block is copied in with orientation set to 1, the stale thumbnail dropped and the pixel size updated.
-- ZIP files are written by a small built-in ZIP writer (store method — JPGs are already compressed).
+- ZIP files are written by a small built-in ZIP writer (store method — JPGs are already compressed) and read by a built-in reader (stored + deflate via the browser's `DecompressionStream`).
+- Zoom/pan is a CSS transform on the preview canvas; the sharp detail view decodes the original once (only for the current photo) and renders just the visible region through the same geometry + pixel pipeline (vignette is positioned relative to the whole photo).
+- The metadata editor stores overrides per photo in its edits (`edits.meta`); on export a new APP1 block is serialised (IFD0, Exif IFD, GPS IFD) in the original byte order.
 - Sessions use IndexedDB (`say-cheese`: `sessions` + `files`); settings, own filters and the copied edits use `localStorage`.
 - The service worker caches the app for offline use and receives shared photos (`POST /share-target/`), parks them in a cache and hands them to the app.
 

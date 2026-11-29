@@ -29,7 +29,9 @@
         {
           "name": "file",
           "accept": [
-            "image/*"
+            "image/*",
+            "application/zip",
+            ".zip"
           ]
         }
       ]
