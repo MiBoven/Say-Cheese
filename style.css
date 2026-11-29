@@ -335,3 +335,19 @@ input[type=text], input[type=number], select {
 @keyframes indet { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
 
 button.icon.emoji { font-size: 17px; line-height: 1; }
+
+/* v0.5.0 */
+.auto-block > summary { list-style: none; cursor: pointer; display: flex; align-items: baseline; gap: 4px; }
+.auto-block > summary::-webkit-details-marker { display: none; }
+.auto-block > summary::after { content: "▾"; margin-left: auto; color: var(--text-secondary); transition: transform .2s; }
+.auto-block:not([open]) > summary { margin-bottom: 6px; }
+.auto-block:not([open]) > summary::after { transform: rotate(-90deg); }
+.tool-hint { font-size: 12px; color: var(--text-secondary); margin: 2px 2px 6px; line-height: 1.4; min-height: 1.4em; }
+.crop-orig-btn {
+  position: absolute; left: 10px; bottom: 10px; background: rgba(0,0,0,.55); color: rgba(255,255,255,.75); border: none;
+  font-size: 11.5px; font-weight: 600; padding: 5px 9px; border-radius: 999px; cursor: pointer;
+}
+.crop-orig-btn::before { content: "◻ "; }
+.crop-orig-btn.on { background: var(--accent); color: var(--accent-text); }
+.crop-orig-btn.on::before { content: "▣ "; }
+.export-panel .check { font-size: 13.5px; }

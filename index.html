@@ -65,6 +65,8 @@
 </section>
 
 <input type="file" id="fileInput" accept="image/*" multiple hidden>
+<input type="file" id="xmpInput" accept=".xmp,application/rdf+xml,text/xml" hidden>
+<input type="file" id="filterInput" accept=".cube,.xmp" multiple hidden>
 
 <!-- ============ Editor view ============ -->
 <section id="editorView" hidden>
@@ -82,6 +84,7 @@
         </div>
       </div>
       <div class="badge" id="compareBadge" hidden></div>
+      <button class="crop-orig-btn" id="cropOrigBtn" title="When comparing, show the original rotated and cropped like your edit">Crop original</button>
       <button class="zoom-btn" id="zoomBtn" title="Back to full view" hidden>1.0×</button>
       <div class="busy" id="busy" hidden><span></span></div>
     </div>
@@ -115,8 +118,8 @@
 
   <!-- Adjust -->
   <div class="panel" id="panel-adjust">
-    <div class="auto-block">
-      <div class="auto-head"><b>Auto</b> <span id="autoHint">analyses each photo — pick what fits</span></div>
+    <details class="auto-block" id="autoBox" open>
+      <summary class="auto-head"><b>Auto</b> <span id="autoHint">analyses each photo — pick what fits</span></summary>
       <div class="chips" id="autoChips"></div>
       <div id="autoControls" hidden>
         <div class="ruler-block">
@@ -132,7 +135,7 @@
         </div>
         <button class="btn ghost small danger" id="autoDeleteBtn" hidden>Delete this auto profile</button>
       </div>
-    </div>
+    </details>
     <div class="chips" id="adjChips"></div>
     <div class="ruler-block">
       <div class="ruler-head">
@@ -140,8 +143,12 @@
         <span class="ruler-value" id="adjValue">0</span>
       </div>
       <canvas class="ruler" id="adjRuler"></canvas>
+      <p class="tool-hint" id="adjHintText"></p>
     </div>
-    <button class="btn ghost small" id="resetAdjBtn">Reset all adjustments</button>
+    <div class="btn-row">
+      <button class="btn ghost small" id="resetAdjBtn">Reset all adjustments</button>
+      <button class="btn ghost small" id="loadProfileBtn">Load profile (.xmp)</button>
+    </div>
   </div>
 
   <!-- Filters -->
@@ -157,6 +164,13 @@
     <div class="btn-row">
       <button class="btn ghost small" id="saveFilterBtn">Save current look as filter</button>
       <button class="btn ghost small danger" id="deleteFilterBtn" hidden>Delete this filter</button>
+    </div>
+    <div class="btn-row">
+      <button class="btn ghost small" id="importFilterBtn">Import filter (.cube / .xmp)</button>
+    </div>
+    <div class="btn-row">
+      <button class="btn ghost small" id="exportCubeBtn">Export look as .cube</button>
+      <button class="btn ghost small" id="exportXmpBtn">Export look as .xmp</button>
     </div>
   </div>
 
@@ -207,6 +221,8 @@
       </div>
       <canvas class="ruler" id="qualityRuler"></canvas>
     </div>
+    <label class="check"><input type="checkbox" id="expXmp"> Include settings files (.xmp)</label>
+    <label class="check"><input type="checkbox" id="expOrig"> Include originals (to restore / continue later)</label>
     <div class="preview-name" id="namePreview"></div>
     <button class="btn" id="exportBtn">Save</button>
     <button class="btn jpg75" id="jpg75Btn">JPG75 is Enough</button>
@@ -214,7 +230,7 @@
   </div>
 </section>
 
-<footer>Say Cheese · <span class="ver">v0.4.0</span></footer>
+<footer>Say Cheese · <span class="ver">v0.5.0</span></footer>
 
 <!-- ============ Modals ============ -->
 <div class="modal-bg" id="pasteModal" hidden>
@@ -270,6 +286,7 @@
     <div class="set-row"><label for="setQuality">Default quality (%)</label><input type="number" id="setQuality" min="10" max="100"></div>
     <div class="set-row"><label for="setMeta">Keep metadata (date, camera, GPS)</label><input type="checkbox" id="setMeta"></div>
     <div class="set-row"><label for="setZip">Several photos as one ZIP</label><input type="checkbox" id="setZip"></div>
+    <div class="set-row"><label for="setFastDrag">Fast preview while dragging (less sharp)</label><input type="checkbox" id="setFastDrag"></div>
     <div class="set-row"><label for="setSessions">Sessions to keep</label><input type="number" id="setSessions" min="0" max="10"></div>
     <p class="modal-sub">Metadata can only be written into JPG files.</p>
     <div class="btn-row"><button class="btn" data-close>Done</button></div>
@@ -280,7 +297,7 @@
   <div class="modal about">
     <img src="/icons/logo-512.png" alt="" class="about-logo">
     <h2>Say Cheese</h2>
-    <p class="modal-sub">For someone you like to please · <span class="ver">v0.4.0</span></p>
+    <p class="modal-sub">For someone you like to please · <span class="ver">v0.5.0</span></p>
     <p>Edit photos right in your browser: light, color, filters, crop and straighten, copy edits to other photos and save them all at once.</p>
     <p>Press and hold the photo to see the original — or the photo you picked in the row below for comparing. Pinch, scroll or double-tap to zoom in.</p>
     <p class="small">Privacy: everything runs on your device. No photo is uploaded, no tracking. Your last sessions are stored only in this browser.</p>

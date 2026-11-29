@@ -3,7 +3,7 @@
  */
 'use strict';
 
-const APP_VERSION = '0.4.0';
+const APP_VERSION = '0.5.0';
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const clone = (o) => JSON.parse(JSON.stringify(o));
@@ -14,7 +14,7 @@ const pad = (n, l = 2) => String(n).padStart(l, '0');
  * ======================================================= */
 const DEFAULT_SETTINGS = {
   undo: 30, preview: 1600, format: 'jpg', quality: 92,
-  keepMeta: true, zip: true, sessions: 3, pinned: false
+  keepMeta: true, zip: true, sessions: 3, pinned: false, fastDrag: false, cropOrig: false
 };
 let settings = Object.assign({}, DEFAULT_SETTINGS);
 try { Object.assign(settings, JSON.parse(localStorage.getItem('cheese-settings') || '{}')); } catch (e) { /* ignore */ }
@@ -404,7 +404,7 @@ async function unzipImages(file, onProgress) {
   if (eocd < 0) throw new Error('Not a valid ZIP file');
   const n = v.getUint16(eocd + 10, true);
   let p = v.getUint32(eocd + 16, true);
-  const out = [];
+  const out = [], xmps = [];
   let skipped = 0;
   const dec = new TextDecoder();
   for (let k = 0; k < n && v.getUint32(p, true) === 0x02014b50; k++) {
@@ -419,8 +419,9 @@ async function unzipImages(file, onProgress) {
     p += 46 + nlen + elen + clen;
     const base = path.split('/').pop();
     if (!base || path.includes('__MACOSX') || base.startsWith('.')) continue;
-    const ext = (base.match(/\.([^.]+)$/) || [])[1];
-    if (!ext || !MIME_BY_EXT[ext.toLowerCase()]) continue;
+    const ext = ((base.match(/\.([^.]+)$/) || [])[1] || '').toLowerCase();
+    const isX = ext === 'xmp';
+    if (!isX && !MIME_BY_EXT[ext]) continue;
     if ((flags & 1) || csize === 0xFFFFFFFF || (method !== 0 && method !== 8)) { skipped++; continue; }
     const start = lho + 30 + v.getUint16(lho + 26, true) + v.getUint16(lho + 28, true);
     let data = buf.subarray(start, start + csize);
@@ -428,10 +429,13 @@ async function unzipImages(file, onProgress) {
       if (typeof DecompressionStream === 'undefined') { skipped++; continue; }
       data = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
     }
+    if (isX) { xmps.push({ path, text: new TextDecoder().decode(data) }); continue; }
     const lm = new Date(((date >> 9) & 127) + 1980, ((date >> 5) & 15) - 1, date & 31, (time >> 11) & 31, (time >> 5) & 63, (time & 31) * 2).getTime();
-    out.push(new File([data], base, { type: MIME_BY_EXT[ext.toLowerCase()], lastModified: lm }));
+    const file = new File([data], base, { type: MIME_BY_EXT[ext], lastModified: lm });
+    file._path = path;
+    out.push(file);
   }
-  return { files: out, skipped };
+  return { files: out, skipped, xmps };
 }
 
 /* =========================================================
@@ -511,7 +515,10 @@ const defaultEdits = () => ({
 
 let ownFilters = [];
 try { ownFilters = JSON.parse(localStorage.getItem('cheese-filters') || '[]'); } catch (e) { ownFilters = []; }
-function saveOwnFilters() { try { localStorage.setItem('cheese-filters', JSON.stringify(ownFilters)); } catch (e) { /* ignore */ } }
+function saveOwnFilters() {
+  try { localStorage.setItem('cheese-filters', JSON.stringify(ownFilters)); return true; }
+  catch (e) { toast('Not enough browser storage to keep all filters — delete some imported LUTs.', 4500); return false; }
+}
 const findFilter = (id) => FILTERS.find((f) => f.id === id) || ownFilters.find((f) => f.id === id) || FILTERS[0];
 
 // Merge user adjustments + filter recipe into one flat parameter set
@@ -524,7 +531,26 @@ function effectiveParams(edits) {
   p.sepia = clamp((f.sepia || 0) * s, 0, 100);
   p.splitSh = f.splitSh ? [f.splitSh[0], f.splitSh[1] * s] : null;
   p.splitHi = f.splitHi ? [f.splitHi[0], f.splitHi[1] * s] : null;
+  const ff = findFilter(edits.filter.id);
+  if (ff.lut) { p.lut = decodeLut(ff); p.lutMix = (ff.lutMix != null ? ff.lutMix : 1) * s; }
   return p;
+}
+// LUTs of imported .cube filters are stored as base64 Uint16 (r,g,b per entry, red fastest)
+const lutCacheMap = new Map();
+function decodeLut(f) {
+  if (lutCacheMap.has(f.id)) return lutCacheMap.get(f.id);
+  const bin = atob(f.lut.b64), u16 = new Uint16Array(bin.length / 2);
+  for (let i = 0; i < u16.length; i++) u16[i] = bin.charCodeAt(2 * i) | (bin.charCodeAt(2 * i + 1) << 8);
+  const data = new Float32Array(u16.length);
+  for (let i = 0; i < u16.length; i++) data[i] = u16[i] / 65535;
+  const l = { size: f.lut.size, data };
+  lutCacheMap.set(f.id, l);
+  return l;
+}
+function encodeLut(size, floats) {
+  let bin = '';
+  for (let i = 0; i < floats.length; i++) { const v = Math.round(clamp(floats[i], 0, 1) * 65535); bin += String.fromCharCode(v & 255, v >> 8); }
+  return { size, b64: btoa(bin) };
 }
 // Flatten the current look into a filter recipe (for "save as filter")
 function lookAsRecipe(edits) {
@@ -536,6 +562,122 @@ function lookAsRecipe(edits) {
   if (p.splitSh && p.splitSh[1]) r.splitSh = [p.splitSh[0], Math.round(p.splitSh[1])];
   if (p.splitHi && p.splitHi[1]) r.splitHi = [p.splitHi[0], Math.round(p.splitHi[1])];
   return r;
+}
+
+/* =========================================================
+ * XMP (Lightroom / Camera Raw "crs" settings + exact Say Cheese edits)
+ * ======================================================= */
+const XMP_NS = { crs: 'http://ns.adobe.com/camera-raw-settings/1.0/', cheese: 'https://cheese.michels.world/ns/1.0/', rdf: 'http://www.w3.org/1999/02/22-rdf-syntax-ns#' };
+const sgn = (v) => (v > 0 ? '+' : '') + v;
+const xesc = (v) => String(v).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+// Our values → Camera Raw settings (approximate — the sliders work differently)
+function toCrs(p, geo) {
+  const o = [];
+  const add = (k, v) => o.push([k, v]);
+  if (p.exposure) add('Exposure2012', sgn(+(p.exposure / 100 * 1.5).toFixed(2)));
+  if (p.contrast) add('Contrast2012', sgn(Math.round(p.contrast)));
+  if (p.highlights) add('Highlights2012', sgn(Math.round(p.highlights)));
+  if (p.shadows) add('Shadows2012', sgn(Math.round(p.shadows)));
+  if (p.saturation) add('Saturation', sgn(Math.round(p.saturation)));
+  if (p.vibrance) add('Vibrance', sgn(Math.round(p.vibrance)));
+  if (p.temperature) add('IncrementalTemperature', sgn(Math.round(p.temperature)));
+  if (p.tint) add('IncrementalTint', sgn(Math.round(p.tint)));
+  if (p.sharpness) add('Sharpness', Math.round(p.sharpness));
+  if (p.vignette) add('PostCropVignetteAmount', sgn(-Math.round(p.vignette)));
+  if (p.fade) {
+    const fd = p.fade / 100;
+    add('ToneCurveName2012', 'Custom');
+    add('ToneCurvePV2012', ['0, ' + Math.round(fd * 0.15 * 255), '255, ' + Math.round((1 - fd * 0.07) * 255)]);
+  }
+  if (p.mono || p.sepia) add('ConvertToGrayscale', 'True');
+  const sh = p.splitSh || (p.sepia ? [35, p.sepia * 0.3] : null), hi = p.splitHi || (p.sepia ? [40, p.sepia * 0.35] : null);
+  if (sh && sh[1]) { add('SplitToningShadowHue', Math.round(sh[0])); add('SplitToningShadowSaturation', Math.round(sh[1])); }
+  if (hi && hi[1]) { add('SplitToningHighlightHue', Math.round(hi[0])); add('SplitToningHighlightSaturation', Math.round(hi[1])); }
+  if (geo && geo.rot === 0 && !geo.flipH && !geo.flipV && (geo.crop || geo.angle)) {
+    const c = geo.crop || { x: 0, y: 0, w: 1, h: 1 };
+    add('HasCrop', 'True');
+    add('CropLeft', c.x.toFixed(6)); add('CropTop', c.y.toFixed(6));
+    add('CropRight', (c.x + c.w).toFixed(6)); add('CropBottom', (c.y + c.h).toFixed(6));
+    add('CropAngle', (+geo.angle).toFixed(2));
+  }
+  add('HasSettings', 'True');
+  return o;
+}
+// Camera Raw settings → a recipe (filter-style values)
+function fromCrs(c) {
+  const num = (k) => (c[k] != null && c[k] !== '' && isFinite(parseFloat(c[k])) ? parseFloat(c[k]) : null);
+  const r = {};
+  const set = (k, v) => { if (v != null && isFinite(v)) { const t = TOOLS.find((x) => x.k === k); v = Math.round(t ? clamp(v, t.min, t.max) : v); if (v) r[k] = v; } };
+  const ev = num('Exposure2012') != null ? num('Exposure2012') : num('Exposure');
+  if (ev != null) set('exposure', ev / 1.5 * 100);
+  set('contrast', num('Contrast2012') != null ? num('Contrast2012') : num('Contrast') != null ? (num('Contrast') - 25) : null);
+  set('highlights', num('Highlights2012'));
+  set('shadows', num('Shadows2012'));
+  set('saturation', num('Saturation'));
+  set('vibrance', num('Vibrance'));
+  if (num('IncrementalTemperature') != null) set('temperature', num('IncrementalTemperature'));
+  else if (num('Temperature') != null) set('temperature', (num('Temperature') - 5500) / 35);
+  if (num('IncrementalTint') != null) set('tint', num('IncrementalTint'));
+  else if (num('Tint') != null) set('tint', num('Tint') / 1.5);
+  if (num('Sharpness') != null) set('sharpness', num('Sharpness') / 1.5);
+  if (num('PostCropVignetteAmount') != null) set('vignette', -num('PostCropVignetteAmount'));
+  const tc = c.ToneCurvePV2012;
+  if (Array.isArray(tc) && tc.length) {
+    const first = String(tc[0]).split(',').map(parseFloat);
+    if (first[0] === 0 && first[1] > 0) set('fade', first[1] / 255 / 0.15 * 100);
+  }
+  if (String(c.ConvertToGrayscale).toLowerCase() === 'true') r.mono = 100;
+  if (num('SplitToningShadowSaturation')) r.splitSh = [num('SplitToningShadowHue') || 0, num('SplitToningShadowSaturation')];
+  if (num('SplitToningHighlightSaturation')) r.splitHi = [num('SplitToningHighlightHue') || 0, num('SplitToningHighlightSaturation')];
+  return r;
+}
+function xmpDocument({ crs = [], name = null, preset = false, cheese = {}, edits = null }) {
+  const attrs = crs.filter(([, v]) => !Array.isArray(v)).map(([k, v]) => `\n    crs:${k}="${xesc(v)}"`).join('');
+  const seqs = crs.filter(([, v]) => Array.isArray(v)).map(([k, v]) => `\n   <crs:${k}><rdf:Seq>${v.map((x) => `<rdf:li>${xesc(x)}</rdf:li>`).join('')}</rdf:Seq></crs:${k}>`).join('');
+  const ch = Object.entries(cheese).filter(([, v]) => v != null && v !== '').map(([k, v]) => `\n    cheese:${k}="${xesc(v)}"`).join('');
+  const presetAttrs = preset ? `\n    crs:PresetType="Normal" crs:UUID="${uidGen().toUpperCase()}" crs:SupportsAmount="False" crs:SupportsColor="True" crs:SupportsMonochrome="True" crs:SupportsHighDynamicRange="True" crs:SupportsNormalDynamicRange="True" crs:SupportsSceneReferred="True" crs:SupportsOutputReferred="True" crs:CameraModelRestriction="" crs:Copyright="" crs:ContactInfo=""` : '';
+  const nameEl = name ? `\n   <crs:Name><rdf:Alt><rdf:li xml:lang="x-default">${xesc(name)}</rdf:li></rdf:Alt></crs:Name>\n   <crs:Group><rdf:Alt><rdf:li xml:lang="x-default">Say Cheese</rdf:li></rdf:Alt></crs:Group>` : '';
+  const editsEl = edits ? `\n   <cheese:Edits>${xesc(JSON.stringify(edits))}</cheese:Edits>` : '';
+  // standard XMP packet id, split so upload scanners don't mistake it for a secret
+  const packetId = 'W5M0MpCehi' + 'HzreSzNTczkc9d';
+  return `<?xpacket begin="\uFEFF" id="${packetId}"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="Say Cheese ${APP_VERSION}">
+ <rdf:RDF xmlns:rdf="${XMP_NS.rdf}">
+  <rdf:Description rdf:about=""
+    xmlns:crs="${XMP_NS.crs}"
+    xmlns:cheese="${XMP_NS.cheese}"
+    crs:Version="15.0" crs:ProcessVersion="11.0"${presetAttrs}${attrs}${ch}>${nameEl}${seqs}${editsEl}
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>
+<?xpacket end="w"?>
+`;
+}
+function parseXmp(text) {
+  const doc = new DOMParser().parseFromString(text, 'application/xml');
+  if (doc.getElementsByTagName('parsererror').length) throw new Error('Not a valid XMP file');
+  const crs = {}, cheese = {};
+  for (const el of doc.getElementsByTagNameNS(XMP_NS.rdf, 'Description')) {
+    for (const a of el.attributes) {
+      if (a.namespaceURI === XMP_NS.crs) crs[a.localName] = a.value;
+      else if (a.namespaceURI === XMP_NS.cheese) cheese[a.localName] = a.value;
+    }
+    for (const c of el.children) {
+      const lis = c.getElementsByTagNameNS(XMP_NS.rdf, 'li');
+      const val = lis.length ? (c.getElementsByTagNameNS(XMP_NS.rdf, 'Seq').length ? [...lis].map((l) => l.textContent) : lis[0].textContent) : c.textContent;
+      if (c.namespaceURI === XMP_NS.crs) crs[c.localName] = val;
+      else if (c.namespaceURI === XMP_NS.cheese) cheese[c.localName] = val;
+    }
+  }
+  let edits = null;
+  try { if (cheese.Edits) edits = JSON.parse(cheese.Edits); } catch (e) { edits = null; }
+  return { crs, name: typeof crs.Name === 'string' ? crs.Name : null, edits, original: cheese.Original || null, mark: cheese.Mark || null, hasCrs: Object.keys(crs).length > 2 };
+}
+function crsSummary(x) {
+  const r = x.edits ? lookAsRecipe(Object.assign(defaultEdits(), x.edits)) : fromCrs(x.crs);
+  const parts = TOOLS.filter((t) => r[t.k]).map((t) => t.n + ' ' + fmtSigned(r[t.k]));
+  if (r.mono) parts.push('B&W');
+  return parts.join(', ') || 'no changes';
 }
 
 /* =========================================================
@@ -580,6 +722,8 @@ function processPixels(src, dst, w, h, p, sharpScale = 1, frame = null) {
   if (p.splitSh && p.splitSh[1]) { const c = hueRGB(p.splitSh[0]); const a = p.splitSh[1] / 100 * 0.3; shC = [(c[0] - 0.5) * a, (c[1] - 0.5) * a, (c[2] - 0.5) * a]; }
   if (p.splitHi && p.splitHi[1]) { const c = hueRGB(p.splitHi[0]); const a = p.splitHi[1] / 100 * 0.25; hiC = [(c[0] - 0.5) * a, (c[1] - 0.5) * a, (c[2] - 0.5) * a]; }
   const vig = p.vignette / 100;
+  const clut = p.lut || null, lutMix = clut ? clamp(p.lutMix, 0, 1) : 0;
+  const ln = clut ? clut.size : 0, ld = clut ? clut.data : null, sG = ln * 3, sB = ln * ln * 3;
   const cx = ((frame ? frame.fw : w) - 1) / 2 || 1, cy = ((frame ? frame.fh : h) - 1) / 2 || 1;
   const ox = frame ? frame.ox : 0, oy = frame ? frame.oy : 0;
   const inv = 1 / 255;
@@ -605,6 +749,24 @@ function processPixels(src, dst, w, h, p, sharpScale = 1, frame = null) {
       }
       if (shC) { const ws = (1 - NL) * (1 - NL); r += shC[0] * ws; g += shC[1] * ws; b += shC[2] * ws; }
       if (hiC) { const wh = NL * NL; r += hiC[0] * wh; g += hiC[1] * wh; b += hiC[2] * wh; }
+      if (clut && lutMix) {
+        const n1 = ln - 1;
+        const fr = (r < 0 ? 0 : r > 1 ? 1 : r) * n1, fg = (g < 0 ? 0 : g > 1 ? 1 : g) * n1, fb = (b < 0 ? 0 : b > 1 ? 1 : b) * n1;
+        let ri = fr | 0, gi = fg | 0, bi = fb | 0;
+        if (ri >= n1) ri = n1 - 1; if (gi >= n1) gi = n1 - 1; if (bi >= n1) bi = n1 - 1;
+        const dr = fr - ri, dg = fg - gi, db = fb - bi;
+        const o = ((bi * ln + gi) * ln + ri) * 3;
+        let res0 = 0, res1 = 0, res2 = 0;
+        for (let c = 0; c < 3; c++) {
+          const q = o + c;
+          const c00 = ld[q] + (ld[q + 3] - ld[q]) * dr, c10 = ld[q + sG] + (ld[q + sG + 3] - ld[q + sG]) * dr;
+          const c01 = ld[q + sB] + (ld[q + sB + 3] - ld[q + sB]) * dr, c11 = ld[q + sB + sG] + (ld[q + sB + sG + 3] - ld[q + sB + sG]) * dr;
+          const c0 = c00 + (c10 - c00) * dg, c1 = c01 + (c11 - c01) * dg;
+          const v = c0 + (c1 - c0) * db;
+          if (c === 0) res0 = v; else if (c === 1) res1 = v; else res2 = v;
+        }
+        r += (res0 - r) * lutMix; g += (res1 - g) * lutMix; b += (res2 - b) * lutMix;
+      }
       if (vig) {
         const dx = (x + ox - cx) / cx;
         const wv = smooth(0.45, 1.0, Math.sqrt(dx * dx + dy2) * 0.7071);
@@ -826,6 +988,30 @@ async function ensurePreview(item) {
   return item.preview;
 }
 
+// Settings files (.xmp) next to photos: with a Say Cheese original → load the original with its edits
+// (a "project"); otherwise attach the settings as info to the matching photo.
+function pairSidecars(files, xmps) {
+  const byPath = new Map(files.map((f) => [f._path || f.name, f]));
+  const drop = new Set();
+  let restored = 0;
+  for (const x of xmps) {
+    let px;
+    try { px = parseXmp(x.text); } catch (e) { continue; }
+    const slash = x.path.lastIndexOf('/');
+    const dir = slash >= 0 ? x.path.slice(0, slash + 1) : '';
+    const base = x.path.slice(dir.length).replace(/\.xmp$/i, '');
+    const sibling = [...byPath.entries()].find(([p]) => p.startsWith(dir) && !p.slice(dir.length).includes('/') && p.slice(dir.length).replace(/\.[^.]+$/, '') === base);
+    const orig = px.original ? byPath.get(dir + px.original) : null;
+    if (orig && px.edits) {
+      orig._edits = px.edits; orig._mark = px.mark;
+      if (sibling && sibling[1] !== orig) drop.add(sibling[1]);
+      restored++;
+    } else if (sibling) sibling[1]._note = (px.edits ? 'Say Cheese settings: ' : 'Settings file: ') + crsSummary(px);
+  }
+  if (restored) toast(`${restored} photo${restored === 1 ? '' : 's'} restored from originals with their edits`, 3500);
+  return files.filter((f) => !drop.has(f));
+}
+
 // Loading runs in portions; portion size and pauses adapt to how fast this device decodes
 const loader = { queue: Promise.resolve(), cancel: false };
 function addFiles(fileList, opts = {}) {
@@ -844,17 +1030,21 @@ function loadUI(text, done, total) {
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 async function addFilesNow(fileList, opts = {}) {
   loader.cancel = false;
-  const files = [];
+  let files = [];
+  const xmps = [];
   let zipSkipped = 0;
   for (const f of Array.from(fileList)) {
     if (isZip(f)) {
       try {
         const r = await unzipImages(f, (i, n) => loadUI(`Unpacking ${f.name || 'ZIP'}… ${i} of ${n}`, i, n));
-        files.push(...r.files); zipSkipped += r.skipped;
+        files.push(...r.files); xmps.push(...r.xmps); zipSkipped += r.skipped;
       } catch (e) { toast(`"${f.name}" could not be read as ZIP.`); }
       if (loader.cancel) break;
+    } else if (/\.xmp$/i.test(f.name || '')) {
+      try { xmps.push({ path: f.name, text: await f.text() }); } catch (e) { /* ignore */ }
     } else if (isImage(f)) files.push(f);
   }
+  if (xmps.length) files = pairSidecars(files, xmps);
   if (zipSkipped) toast(`${zipSkipped} file(s) in the ZIP were skipped (encrypted or unsupported).`, 4000);
   if (!files.length || loader.cancel) { loadUI(null); if (!files.length && !zipSkipped && !loader.cancel) toast('Please choose photos or a ZIP with photos.'); return; }
   if (!items.length && !opts.keepSession) newSession();
@@ -877,8 +1067,9 @@ async function addFilesNow(fileList, opts = {}) {
       w: bmp.width, h: bmp.height,
       small: scaledCanvas(bmp, bmp.width, bmp.height, 200),
       preview: null,
-      edits: Object.assign(defaultEdits(), (opts.edits && opts.edits[i]) || {}),
-      mark: (opts.marks && opts.marks[i]) || null
+      edits: Object.assign(defaultEdits(), clone((opts.edits && opts.edits[i]) || file._edits || {})),
+      mark: (opts.marks && opts.marks[i]) || file._mark || null,
+      note: file._note || null
     };
     if (bmp.close) bmp.close();
     if (settings.sessions > 0 && !opts.fromSession) {
@@ -958,7 +1149,7 @@ let sourceMode = 'images';
 segment($('sourceToggle'), 'mode', (m) => {
   sourceMode = m;
   // Images + ZIP only (no */*): */* makes Android offer audio recording and ask for the microphone
-  fileInput.accept = m === 'files' ? 'image/*,.zip,application/zip,application/x-zip-compressed' : 'image/*';
+  fileInput.accept = m === 'files' ? 'image/*,.zip,application/zip,application/x-zip-compressed,.xmp' : 'image/*';
   $('sourceHint').textContent = SOURCE_HINTS[m];
 });
 $('drop').addEventListener('click', () => fileInput.click());
@@ -1029,7 +1220,7 @@ function renderItemData(item, full, low) {
 }
 
 function renderNow(item) {
-  const low = !!pending && item.preview.width * item.preview.height > 600000;
+  const low = settings.fastDrag && !!pending && item.preview.width * item.preview.height > 600000;
   const data = renderItemData(item, tab === 'crop', low);
   lastRender = data;
   if (!showingAlt) putView(data);
@@ -1210,9 +1401,10 @@ async function showAlt() {
     badge.textContent = 'Compare · ' + (other.name || 'photo');
   } else {
     if (!item.preview) return;
-    view.width = item.preview.width; view.height = item.preview.height;
-    vctx.drawImage(item.preview, 0, 0);
-    badge.textContent = 'Original';
+    const src = settings.cropOrig ? drawGeometry(item.preview, item.preview.width, item.preview.height, item.edits.geo, { full: tab === 'crop' }) : item.preview;
+    view.width = src.width; view.height = src.height;
+    vctx.drawImage(src, 0, 0);
+    badge.textContent = settings.cropOrig ? 'Original (cropped)' : 'Original';
   }
   badge.hidden = false;
 }
@@ -1408,6 +1600,7 @@ function renderInfo() {
   if (i.copyright) more.push('Copyright: <b>' + esc(i.copyright) + '</b>');
   if (i.software) more.push('Software: <b>' + esc(i.software) + '</b>');
   more.push('File: <b>' + esc(item.name || '—') + '</b>');
+  if (item.note) more.push(esc(item.note));
   more.push('<i>Double-tap this box to view and edit all metadata.</i>');
   const edited = Object.keys(item.edits.meta || {}).length;
   box.innerHTML =
@@ -1683,6 +1876,13 @@ $('pasteApply').addEventListener('click', () => {
 /* =========================================================
  * Pin & remove
  * ======================================================= */
+function applyCropOrig() { $('cropOrigBtn').classList.toggle('on', !!settings.cropOrig); }
+$('cropOrigBtn').addEventListener('pointerdown', (e) => e.stopPropagation());
+$('cropOrigBtn').addEventListener('click', (e) => {
+  e.stopPropagation();
+  settings.cropOrig = !settings.cropOrig; saveSettings(); applyCropOrig();
+  toast(settings.cropOrig ? 'Original is shown rotated & cropped like your edit' : 'Original is shown uncropped', 1800);
+});
 function applyPin() {
   $('stageWrap').classList.toggle('pinned', !!settings.pinned);
   $('pinBtn').classList.toggle('active', !!settings.pinned);
@@ -1739,6 +1939,19 @@ const adjRuler = new Ruler($('adjRuler'), {
   onChange: (v) => { const it = cur(); if (!it) return; it.edits.adj[adjTool] = v; $('adjValue').textContent = fmtSigned(v); updateChipDots(); requestRender(); },
   onEnd: endEdit
 });
+const TOOL_HINTS = {
+  exposure: 'Brightens or darkens the whole photo — pure black and white stay as they are.',
+  contrast: 'Difference between dark and bright: more = punchier, less = softer and flatter.',
+  highlights: 'Changes only the bright areas — negative brings back detail in sky, clouds and lights.',
+  shadows: 'Changes only the dark areas — positive reveals detail hidden in shadows.',
+  saturation: 'Makes all colours stronger or weaker evenly (−100 = black & white).',
+  vibrance: 'Smart saturation: boosts dull colours most and goes easy on skin tones.',
+  temperature: 'Warmer (yellow) or cooler (blue) light — fixes colour casts.',
+  tint: 'Green ↔ magenta — fixes casts from fluorescent light or shade.',
+  fade: 'Lifts the blacks for a soft, matte film look.',
+  sharpness: 'Crisper edges and fine detail — keep it low for portraits and night photos.',
+  vignette: 'Darkens (+) or brightens (−) the edges to draw the eye to the middle.'
+};
 function fmtSigned(v) { return v > 0 ? '+' + v : String(v); }
 function buildChips() {
   const c = $('adjChips');
@@ -1770,6 +1983,7 @@ function syncAdjust() {
   adjRuler.setRange(t.min, t.max, 0);
   adjRuler.setValue(it ? it.edits.adj[adjTool] : 0);
   $('adjLabel').textContent = t.n;
+  $('adjHintText').textContent = TOOL_HINTS[t.k] || '';
   $('adjValue').textContent = fmtSigned(adjRuler.value);
   updateChipDots();
 }
@@ -1994,7 +2208,13 @@ function syncAuto() {
     $('autoAllBtn').hidden = items.length < 2;
   }
 }
-$('autoHint').addEventListener('click', () => {
+try { if (localStorage.getItem('cheese-auto-open') === '0') $('autoBox').open = false; } catch (e) { /* ignore */ }
+$('autoBox').addEventListener('toggle', () => {
+  try { localStorage.setItem('cheese-auto-open', $('autoBox').open ? '1' : '0'); } catch (e) { /* ignore */ }
+  requestAnimationFrame(() => Ruler.redrawAll());
+});
+$('autoHint').addEventListener('click', (e) => {
+  if ($('autoBox').open) e.preventDefault(); // tapping the hint applies the suggestion instead of folding
   const id = $('autoHint').dataset.id, it = cur();
   if (id && it && !(it.edits.auto && it.edits.auto.id === id)) editOnce((ed) => applyAuto(it, ed, id));
 });
@@ -2129,6 +2349,8 @@ $('filterNameInput').addEventListener('keydown', (e) => { if (e.key === 'Enter')
 function saveOwnFilter(name) {
   const it = cur(); if (!it) return;
   const f = { id: 'u_' + uidGen(), name, p: lookAsRecipe(it.edits) };
+  const src = findFilter(it.edits.filter.id);
+  if (src.lut) { f.lut = src.lut; f.lutMix = (src.lutMix != null ? src.lutMix : 1) * it.edits.filter.strength / 100; }
   ownFilters.push(f);
   saveOwnFilters();
   buildFilterGrid();
@@ -2146,6 +2368,108 @@ $('deleteFilterBtn').addEventListener('click', () => {
   buildFilterGrid();
   items.forEach((x) => { if (x.edits.filter.id === f.id) x.edits.filter = { id: 'none', strength: 100 }; });
   afterEditChange(items);
+});
+
+/* =========================================================
+ * Profiles & filter files (.xmp / .cube)
+ * ======================================================= */
+$('loadProfileBtn').addEventListener('click', () => $('xmpInput').click());
+$('xmpInput').addEventListener('change', async () => {
+  const f = $('xmpInput').files[0];
+  $('xmpInput').value = '';
+  if (!f || !cur()) return;
+  let px;
+  try { px = parseXmp(await f.text()); } catch (e) { toast('This is not a valid .xmp file.'); return; }
+  const recipe = px.edits ? null : fromCrs(px.crs);
+  editOnce((ed) => {
+    if (px.edits) {
+      const src = Object.assign(defaultEdits(), px.edits);
+      ed.adj = clone(src.adj);
+      if (findFilter(src.filter.id).id === src.filter.id) ed.filter = clone(src.filter);
+      ed.auto = null;
+    } else {
+      ed.adj = defaultEdits().adj;
+      for (const t of TOOLS) if (recipe[t.k]) ed.adj[t.k] = recipe[t.k];
+      ed.auto = null;
+    }
+  });
+  const extra = recipe && (recipe.mono || recipe.splitSh || recipe.splitHi);
+  toast(`Profile "${px.name || f.name.replace(/\.xmp$/i, '')}" applied` + (extra ? ' — B&W/toning: import it under Filters' : ''), 3500);
+});
+
+$('importFilterBtn').addEventListener('click', () => $('filterInput').click());
+$('filterInput').addEventListener('change', async () => {
+  const files = Array.from($('filterInput').files);
+  $('filterInput').value = '';
+  let ok = 0;
+  for (const f of files) {
+    try {
+      const text = await f.text();
+      const fname = f.name.replace(/\.(cube|xmp)$/i, '');
+      if (/\.cube$/i.test(f.name)) {
+        const c = parseCube(text);
+        ownFilters.push({ id: 'u_' + uidGen(), name: c.title || fname || nextCheeseName(), p: {}, lut: encodeLut(c.size, c.data) });
+      } else {
+        const px = parseXmp(text);
+        const p = px.edits ? lookAsRecipe(Object.assign(defaultEdits(), px.edits)) : fromCrs(px.crs);
+        ownFilters.push({ id: 'u_' + uidGen(), name: px.name || fname || nextCheeseName(), p });
+      }
+      ok++;
+    } catch (e) { toast(`"${f.name}": ${e.message || 'could not be imported'}`, 3500); }
+  }
+  if (ok) {
+    saveOwnFilters();
+    buildFilterGrid(); updateFilterThumbs();
+    toast(`${ok} filter${ok === 1 ? '' : 's'} imported (★)`);
+  }
+});
+function parseCube(text) {
+  let size = 0, title = '', min = [0, 0, 0], max = [1, 1, 1];
+  const vals = [];
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line[0] === '#') continue;
+    if (/^TITLE/i.test(line)) { title = (line.match(/"(.*)"/) || [, ''])[1]; continue; }
+    if (/^LUT_1D_SIZE/i.test(line)) throw new Error('1D LUTs are not supported');
+    if (/^LUT_3D_SIZE/i.test(line)) { size = parseInt(line.split(/\s+/)[1], 10); continue; }
+    if (/^DOMAIN_MIN/i.test(line)) { min = line.split(/\s+/).slice(1, 4).map(Number); continue; }
+    if (/^DOMAIN_MAX/i.test(line)) { max = line.split(/\s+/).slice(1, 4).map(Number); continue; }
+    if (/^[A-Z_]/i.test(line)) continue;
+    const t = line.split(/\s+/).map(Number);
+    if (t.length >= 3) vals.push(t[0], t[1], t[2]);
+  }
+  if (!size || size < 2 || size > 65) throw new Error('LUT size not supported');
+  if (vals.length !== size * size * size * 3) throw new Error('LUT data incomplete');
+  for (let i = 0; i < vals.length; i++) { const c = i % 3; vals[i] = (vals[i] - min[c]) / ((max[c] - min[c]) || 1); }
+  return { size, title, data: vals };
+}
+function lookName() {
+  const it = cur(); if (!it) return 'Cheese look';
+  const f = findFilter(it.edits.filter.id);
+  return f.id !== 'none' ? f.name : 'Cheese look';
+}
+$('exportCubeBtn').addEventListener('click', () => {
+  const it = cur(); if (!it) return;
+  const N = 33, p = effectiveParams(it.edits);
+  p.vignette = 0; p.sharpness = 0; // a LUT can only hold colour & tone
+  const src = new Uint8ClampedArray(N * N * N * 4), dst = new Uint8ClampedArray(src.length);
+  let k = 0;
+  for (let b = 0; b < N; b++) for (let g = 0; g < N; g++) for (let r = 0; r < N; r++) {
+    src[k] = Math.round(r / (N - 1) * 255); src[k + 1] = Math.round(g / (N - 1) * 255); src[k + 2] = Math.round(b / (N - 1) * 255); src[k + 3] = 255; k += 4;
+  }
+  processPixels(src, dst, N * N * N, 1, p, 1);
+  const name = lookName();
+  const lines = [`TITLE "${name.replace(/"/g, "'")}"`, `# Created with Say Cheese ${APP_VERSION} — cheese.michels.world`, `LUT_3D_SIZE ${N}`, 'DOMAIN_MIN 0.0 0.0 0.0', 'DOMAIN_MAX 1.0 1.0 1.0'];
+  for (let i = 0; i < dst.length; i += 4) lines.push((dst[i] / 255).toFixed(6) + ' ' + (dst[i + 1] / 255).toFixed(6) + ' ' + (dst[i + 2] / 255).toFixed(6));
+  download(new Blob([lines.join('\n') + '\n'], { type: 'text/plain' }), name.replace(/[^\w\- ]+/g, '_') + '.cube');
+  toast('Saved as .cube — sharpness & vignette are not part of a LUT', 3000);
+});
+$('exportXmpBtn').addEventListener('click', () => {
+  const it = cur(); if (!it) return;
+  const name = lookName();
+  const xmp = xmpDocument({ crs: toCrs(effectiveParams(it.edits), null), name, preset: true, cheese: { Version: APP_VERSION } });
+  download(new Blob([xmp], { type: 'application/rdf+xml' }), name.replace(/[^\w\- ]+/g, '_') + '.xmp');
+  toast(findFilter(it.edits.filter.id).lut ? 'Saved as .xmp — the LUT part can only be saved as .cube' : 'Saved as .xmp (Lightroom / Camera Raw preset)', 3000);
 });
 
 /* =========================================================
@@ -2342,9 +2666,12 @@ function updateNamePreview() {
   const it = cur(); if (!it) return;
   const list = exportList();
   const names = exportNames(list, exportFormat);
+  const extras = $('expXmp').checked || $('expOrig').checked;
+  const zipName = `PleasedCheese_${stamp(new Date(), '', '-', '')}.zip`;
   let txt;
-  if (list.length === 1) txt = names[0];
-  else if (settings.zip) txt = `${list.length} photos → PleasedCheese_${stamp(new Date(), '', '-', '')}.zip`;
+  if (!list.length) txt = 'No photos selected';
+  else if (list.length === 1) txt = extras ? `${names[0]} + extras → ${zipName}` : names[0];
+  else if (settings.zip || extras) txt = `${list.length} photos${extras ? ' + extras' : ''} → ${zipName}`;
   else txt = `${list.length} separate files, e.g. ${names[0]}`;
   $('namePreview').textContent = txt;
 }
@@ -2397,9 +2724,33 @@ async function doExport(fmt, quality, btn) {
       const d = Exif.parseDate(metaOf(list[i]).date) || new Date(list[i].lastModified);
       out.push({ name: names[i], blob, date: d });
     }
-    if (out.length > 1 && settings.zip) {
+    const withXmp = $('expXmp').checked, withOrig = $('expOrig').checked;
+    if ((out.length > 1 && settings.zip) || withXmp || withOrig) {
       const files = [];
-      for (const o of out) files.push({ name: o.name, data: new Uint8Array(await o.blob.arrayBuffer()), date: o.date });
+      const origNames = new Map();
+      if (withOrig) {
+        const used = new Set();
+        list.forEach((it, i) => {
+          let n = (it.name || names[i]).replace(/[\/]/g, '_');
+          const base = n.replace(/\.[^.]+$/, ''), ext = (n.match(/\.[^.]+$/) || [''])[0];
+          for (let k = 2; used.has(n.toLowerCase()); k++) n = base + '_' + k + ext;
+          used.add(n.toLowerCase());
+          origNames.set(it.uid, n);
+        });
+      }
+      for (let i = 0; i < out.length; i++) {
+        const o = out[i], it = list[i];
+        files.push({ name: o.name, data: new Uint8Array(await o.blob.arrayBuffer()), date: o.date });
+        if (withXmp) {
+          const xmp = xmpDocument({
+            crs: toCrs(effectiveParams(it.edits), it.edits.geo),
+            cheese: { Version: APP_VERSION, Source: it.name || '', Original: withOrig ? 'originals/' + origNames.get(it.uid) : null, Mark: it.mark || null },
+            edits: it.edits
+          });
+          files.push({ name: o.name.replace(/\.[^.]+$/, '') + '.xmp', data: new TextEncoder().encode(xmp), date: o.date });
+        }
+        if (withOrig) files.push({ name: 'originals/' + origNames.get(it.uid), data: new Uint8Array(await it.file.arrayBuffer()), date: new Date(it.lastModified) });
+      }
       download(makeZip(files), `PleasedCheese_${stamp(new Date(), '', '-', '')}.zip`);
     } else {
       out.forEach((o, i) => setTimeout(() => download(o.blob, o.name), i * 250));
@@ -2415,6 +2766,7 @@ async function doExport(fmt, quality, btn) {
     showBusy(false);
   }
 }
+['expXmp', 'expOrig'].forEach((id) => $(id).addEventListener('change', updateNamePreview));
 $('exportBtn').addEventListener('click', () => doExport(exportFormat, qualityRuler.value, $('exportBtn')));
 $('jpg75Btn').addEventListener('click', () => doExport('jpg', 75, $('jpg75Btn')));
 
@@ -2503,6 +2855,7 @@ function openSettings() {
   $('setMeta').checked = settings.keepMeta;
   $('setZip').checked = settings.zip;
   $('setSessions').value = settings.sessions;
+  $('setFastDrag').checked = !!settings.fastDrag;
   openModal('settingsModal');
 }
 function applySettingsForm() {
@@ -2513,6 +2866,7 @@ function applySettingsForm() {
   settings.quality = clamp(parseInt($('setQuality').value, 10) || 92, 10, 100);
   settings.keepMeta = $('setMeta').checked;
   settings.zip = $('setZip').checked;
+  settings.fastDrag = $('setFastDrag').checked;
   settings.sessions = clamp(parseInt($('setSessions').value, 10), 0, 10);
   if (isNaN(settings.sessions)) settings.sessions = 3;
   saveSettings();
@@ -2603,6 +2957,7 @@ qualityRuler.setValue(settings.quality);
 $('qualityValue').textContent = settings.quality + '%';
 syncExportUI();
 applyPin();
+applyCropOrig();
 updateHistoryButtons();
 const sharedLaunch = new URLSearchParams(location.search).has('share');
 initHistory();

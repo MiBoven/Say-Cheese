@@ -21,6 +21,9 @@ A privacy-friendly photo editor that runs entirely in your browser. Adjust light
 ### Editing
 - **Adjust**: Exposure, Contrast, Highlights, Shadows, Saturation, Vibrance, Temperature, Tint, Fade, Sharpness, Vignette
 - All values are set with an **infinity scale** (swipe left/right like in Samsung's editor); tap the tool name or double-tap the scale to reset it; mouse wheel works on desktop
+- A short **hint under the scale** explains what the current tool does (e.g. Highlights: changes only the bright areas). **Saturation** changes all colours evenly, **Vibrance** is the smart version that boosts dull colours most and spares skin tones
+- The preview stays **sharp while dragging** (full preview resolution). On slow phones you can switch on "Fast preview while dragging" in Settings
+- **Load profile (.xmp)**: applies the values of a settings file to the current photo — a Say Cheese `.xmp` exactly, a Lightroom/Camera Raw preset approximately
 - Tools that are in use show a dot in their chip
 - **Filters**: Vivid, Punch, Warm, Golden, Cool, Matte, Vintage, Cinema, Mono, Noir, Sepia — each with a strength scale; previews show your photo with your adjustments
 - **Own filters**: "Save current look as filter" stores the current light/color/filter look (marked with ★, name pre-filled as `Cheese 01`, `Cheese 02`, …); they stay in this browser and can be deleted again
@@ -36,7 +39,7 @@ A privacy-friendly photo editor that runs entirely in your browser. Adjust light
 - Zoom is reset in the Crop tab
 
 ### Auto profiles
-At the top of the **Adjust** tab. Each photo is **analysed** (brightness distribution, clipped highlights/shadows, colour cast of near-grey areas, colourfulness, skin tones — measured after removing the cast, so a yellow lamp isn't taken for skin) and the chosen profile **sets the normal sliders** — you see what it did and can fine-tune or undo it.
+At the top of the **Adjust** tab — the section can be folded (open by default, the app remembers your choice). Each photo is **analysed** (brightness distribution, clipped highlights/shadows, colour cast of near-grey areas, colourfulness, skin tones — measured after removing the cast, so a yellow lamp isn't taken for skin) and the chosen profile **sets the normal sliders** — you see what it did and can fine-tune or undo it.
 
 | Profile | Character |
 |---|---|
@@ -68,6 +71,7 @@ At the top of the **Adjust** tab. Each photo is **analysed** (brightness distrib
 - **Tap** a photo in the row to edit it
 - **Double-tap** a photo to mark it for comparing (yellow, "VS") — holding the main photo then shows that photo instead of the original; double-tap again to unmark
 - **Press and hold the main photo** to see the original (or the VS photo)
+- **Crop original** (button bottom-left on the photo): when on, the original is shown rotated, straightened and cropped like your edit, so you only compare the colours; when off, the full original is shown. The setting is remembered
 - **Blue dot** = photo has been edited
 - **Long press** a photo in the row (or the 🧀 button in the toolbar) to mark it:
   - 🧀 **Needs cheese** — a reminder to come back to it; disappears automatically after your next edit of that photo
@@ -78,6 +82,13 @@ At the top of the **Adjust** tab. Each photo is **analysed** (brightness distrib
 - **Copy** the edits of a photo, then **Paste** them — choose what to paste (Light & color, Filter, Crop & rotation — crop is off by default because every photo is different) and where (this photo, all others, all)
 - A paste to several photos is a single undo step
 
+### Filter files (.cube / .xmp)
+In the **Filters** tab:
+- **Import filter (.cube / .xmp)**: `.cube` 3D LUTs (sizes 2–65, e.g. from DaVinci Resolve, Photoshop, Affinity, many LUT packs) and Lightroom/Camera Raw presets (`.xmp`) become own filters (★) with a strength scale. 1D LUTs aren't supported
+- **Export look as .cube**: the current light/colour/filter look as a 33³ LUT — sharpness and vignette can't be part of a LUT
+- **Export look as .xmp**: a Lightroom/Camera Raw preset (group "Say Cheese") with the approximate values; LUT filters can only be exported as `.cube`
+- Imported LUTs are stored in the browser (localStorage); very many large LUTs can fill it — the app warns you
+
 ### Info box & metadata editor
 Under the photo: camera, aperture, shutter speed, ISO, focal length, date, size — tap **more** for lens, flash, white balance, exposure compensation, GPS position and file name (when the photo contains this data).
 
@@ -86,6 +97,9 @@ Under the photo: camera, aperture, shutter speed, ISO, focal length, date, size 
 ### Export
 - The **Export** button below the tools opens the export area (closed by default)
 - **This photo**, **All** or **Pleased** (only shown when photos are marked "Pleased me"), as **JPG** (default), PNG or WebP, quality on an infinity scale (default 92 %)
+- **Include settings files (.xmp)** (off by default): adds a `.xmp` file per photo with the same name (`IMG_001.jpg` + `IMG_001.xmp`). It contains the values twice — in Lightroom/Camera Raw form (`crs:` — exposure, contrast, highlights, shadows, temperature, tint, saturation, vibrance, sharpness, vignette, fade as tone curve, B&W/toning, crop when not rotated/flipped), readable by other tools **approximately**, and the exact Say Cheese edits
+- **Include originals** (off by default): adds the untouched originals in an `originals/` folder. Loading such a ZIP later restores the **originals with all edits and marks** — like a project you can continue or reset. Without originals, the settings are shown as info on the matching photo (an edited JPG can't be turned back into the original)
+- With either option ticked, the export is always a ZIP
 - **JPG75 is Enough** button: saves as JPG with 75 % quality in one tap
 - Several photos are bundled into one ZIP: `PleasedCheese_YYYYMMDD-hhmmss.zip` (or separate files, see Settings)
 - File names: the original name is kept (with the new extension). Photos without a real name — e.g. the numeric names Android's photo picker hands out (`1000034567.jpg`) — become `PleasedCheese_YYYYMMDD-hhmmss`, using the capture time (or the current time if unknown). Duplicates get `_2`, `_3`, …
@@ -116,6 +130,8 @@ Under the photo: camera, aperture, shutter speed, ISO, focal length, date, size 
 - Zoom/pan is a CSS transform on the preview canvas; the sharp detail view decodes the original once (only for the current photo) and renders just the visible region through the same geometry + pixel pipeline (vignette is positioned relative to the whole photo).
 - The metadata editor stores overrides per photo in its edits (`edits.meta`); on export a new APP1 block is serialised (IFD0, Exif IFD, GPS IFD) in the original byte order.
 - Sessions use IndexedDB (`say-cheese`: `sessions` + `files`); settings, own filters and the copied edits use `localStorage`.
+- LUT filters are applied with trilinear interpolation inside the pixel pipeline (after colour/toning, before vignette) and stored as 16-bit base64. `.cube` export renders a 33³ colour grid through the same pipeline.
+- `.xmp` files are parsed with `DOMParser` (attributes and child elements, `rdf:Alt`/`rdf:Seq`); Say Cheese writes its exact edits as JSON in `cheese:Edits` (namespace `https://cheese.michels.world/ns/1.0/`) next to the `crs:` values.
 - The service worker caches the app for offline use and receives shared photos (`POST /share-target/`), parks them in a cache and hands them to the app.
 
 ## Files

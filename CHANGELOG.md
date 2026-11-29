@@ -1,5 +1,14 @@
 # Changelog
 
+### 0.5.0 — 2026-11-29 — Settings files, LUTs, presets
+- Preview stays sharp while dragging a scale (optional fast mode in Settings)
+- Auto section can be folded (open by default, remembered)
+- Hint under the scale explains what each adjustment does
+- Export options "Include settings files (.xmp)" and "Include originals" (both off by default); ZIPs with originals load back as a project with all edits and marks
+- Load profile (.xmp) in the Adjust tab — Say Cheese settings exactly, Lightroom/Camera Raw presets approximately
+- Filters: import .cube LUTs and .xmp presets, export the current look as .cube or .xmp preset
+- "Crop original" toggle: compare against the original rotated & cropped like the edit
+
 ### 0.4.0 — 2026-11-29 — Marks, loading progress, back button
 - Photo row: tap = edit, double-tap = compare (VS); ✎ button removed
 - Blue dot on edited photos; long press (or 🧀 button) to mark "Needs cheese" (clears itself after the next edit) or "Pleased me" (green, stays)
