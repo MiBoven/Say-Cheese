@@ -93,6 +93,7 @@
       <button class="icon" id="copyBtn" title="Copy edits"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg></button>
       <button class="icon" id="pasteBtn" title="Paste edits"><svg viewBox="0 0 24 24"><path d="M9 4h6v3H9z"/><path d="M15 5h3a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h3"/></svg></button>
       <span class="spacer"></span>
+      <button class="icon emoji" id="markBtn" title="Mark this photo (needs cheese / pleased me)">🧀</button>
       <button class="icon" id="pinBtn" title="Pin image"><svg viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M9 3h6l-1 6 4 4v2H6v-2l4-4z"/></svg></button>
       <button class="icon" id="addBtn" title="Add photos"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
       <button class="icon" id="removeBtn" title="Remove this photo"><svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button>
@@ -103,7 +104,7 @@
 
   <div class="strip-wrap" id="stripWrap">
     <div class="strip" id="strip"></div>
-    <p class="strip-hint" id="stripHint">Tap a photo to compare · double-tap to edit it</p>
+    <p class="strip-hint" id="stripHint">Tap to edit · double-tap to compare (VS) · long press to mark</p>
   </div>
 
   <div class="tabs" id="tabs">
@@ -191,7 +192,8 @@
   <div class="panel export-panel" id="panel-export" hidden>
     <div class="segment" id="scopeToggle">
       <button type="button" class="seg-btn active" data-scope="one">This photo</button>
-      <button type="button" class="seg-btn" data-scope="all">All photos (<span id="allCount">1</span>)</button>
+      <button type="button" class="seg-btn" data-scope="all">All (<span id="allCount">1</span>)</button>
+      <button type="button" class="seg-btn" data-scope="pleased" id="pleasedSeg" hidden>Pleased (<span id="pleasedCount">0</span>)</button>
     </div>
     <div class="segment" id="formatToggle">
       <button type="button" class="seg-btn active" data-format="jpg">JPG</button>
@@ -212,7 +214,7 @@
   </div>
 </section>
 
-<footer>Say Cheese · <span class="ver">v0.3.0</span></footer>
+<footer>Say Cheese · <span class="ver">v0.4.0</span></footer>
 
 <!-- ============ Modals ============ -->
 <div class="modal-bg" id="pasteModal" hidden>
@@ -278,12 +280,28 @@
   <div class="modal about">
     <img src="/icons/logo-512.png" alt="" class="about-logo">
     <h2>Say Cheese</h2>
-    <p class="modal-sub">For someone you like to please · <span class="ver">v0.3.0</span></p>
+    <p class="modal-sub">For someone you like to please · <span class="ver">v0.4.0</span></p>
     <p>Edit photos right in your browser: light, color, filters, crop and straighten, copy edits to other photos and save them all at once.</p>
     <p>Press and hold the photo to see the original — or the photo you picked in the row below for comparing. Pinch, scroll or double-tap to zoom in.</p>
     <p class="small">Privacy: everything runs on your device. No photo is uploaded, no tracking. Your last sessions are stored only in this browser.</p>
     <div class="btn-row"><button class="btn" data-close>Close</button></div>
   </div>
+</div>
+
+<div class="modal-bg" id="markModal" hidden>
+  <div class="modal">
+    <h2>Mark photo</h2>
+    <p class="modal-sub" id="markTitle"></p>
+    <button class="btn ghost mark-opt" data-mark="needs">🧀 Needs cheese <small>— disappears after your next edit</small></button>
+    <button class="btn ghost mark-opt" data-mark="pleased">✓ Pleased me <small>— can be exported on its own</small></button>
+    <button class="btn ghost mark-opt" data-mark="">No mark</button>
+    <div class="btn-row"><button class="btn ghost" data-close>Cancel</button></div>
+  </div>
+</div>
+
+<div class="load-bar" id="loadBar" hidden>
+  <div class="load-row"><span id="loadText">Loading…</span><button class="load-cancel" id="loadCancel">Cancel</button></div>
+  <div class="load-track"><div class="load-fill" id="loadFill"></div></div>
 </div>
 
 <div class="toast" id="toast" hidden></div>

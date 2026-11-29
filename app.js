@@ -3,7 +3,7 @@
  */
 'use strict';
 
-const APP_VERSION = '0.3.0';
+const APP_VERSION = '0.4.0';
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const clone = (o) => JSON.parse(JSON.stringify(o));
@@ -394,7 +394,7 @@ function makeZip(files) {
 /* ZIP reader — stored + deflate (via the browser's DecompressionStream) */
 const MIME_BY_EXT = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', avif: 'image/avif', gif: 'image/gif', bmp: 'image/bmp', heic: 'image/heic', heif: 'image/heif', tif: 'image/tiff', tiff: 'image/tiff' };
 const isZip = (f) => /zip/i.test(f.type || '') || /\.zip$/i.test(f.name || '');
-async function unzipImages(file) {
+async function unzipImages(file, onProgress) {
   const buf = new Uint8Array(await file.arrayBuffer());
   const v = new DataView(buf.buffer);
   let eocd = -1;
@@ -408,6 +408,8 @@ async function unzipImages(file) {
   let skipped = 0;
   const dec = new TextDecoder();
   for (let k = 0; k < n && v.getUint32(p, true) === 0x02014b50; k++) {
+    if (onProgress && k % 5 === 0) { onProgress(k, n); await new Promise((r) => setTimeout(r, 0)); }
+    if (loader.cancel) break;
     const flags = v.getUint16(p + 8, true), method = v.getUint16(p + 10, true);
     const time = v.getUint16(p + 12, true), date = v.getUint16(p + 14, true);
     const csize = v.getUint32(p + 20, true);
@@ -824,50 +826,98 @@ async function ensurePreview(item) {
   return item.preview;
 }
 
-async function addFiles(fileList, opts = {}) {
+// Loading runs in portions; portion size and pauses adapt to how fast this device decodes
+const loader = { queue: Promise.resolve(), cancel: false };
+function addFiles(fileList, opts = {}) {
+  const list = Array.from(fileList); // copy now: input/drop FileLists are emptied right after the event
+  loader.queue = loader.queue.then(() => addFilesNow(list, opts)).catch((e) => console.error(e));
+  return loader.queue;
+}
+function loadUI(text, done, total) {
+  const box = $('loadBar');
+  if (text == null) { box.hidden = true; return; }
+  box.hidden = false;
+  $('loadText').textContent = text;
+  $('loadFill').style.width = total ? Math.round((done / total) * 100) + '%' : '100%';
+  $('loadFill').classList.toggle('indet', !total);
+}
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+async function addFilesNow(fileList, opts = {}) {
+  loader.cancel = false;
   const files = [];
   let zipSkipped = 0;
   for (const f of Array.from(fileList)) {
     if (isZip(f)) {
-      try { const r = await unzipImages(f); files.push(...r.files); zipSkipped += r.skipped; }
-      catch (e) { toast(`"${f.name}" could not be read as ZIP.`); }
+      try {
+        const r = await unzipImages(f, (i, n) => loadUI(`Unpacking ${f.name || 'ZIP'}… ${i} of ${n}`, i, n));
+        files.push(...r.files); zipSkipped += r.skipped;
+      } catch (e) { toast(`"${f.name}" could not be read as ZIP.`); }
+      if (loader.cancel) break;
     } else if (isImage(f)) files.push(f);
   }
   if (zipSkipped) toast(`${zipSkipped} file(s) in the ZIP were skipped (encrypted or unsupported).`, 4000);
-  if (!files.length) { if (!zipSkipped) toast('Please choose photos or a ZIP with photos.'); return; }
-  showBusy(true);
-  let added = 0, failed = 0;
-  const startEmpty = items.length === 0;
-  if (startEmpty && !opts.keepSession) newSession();
-  for (const file of files) {
+  if (!files.length || loader.cancel) { loadUI(null); if (!files.length && !zipSkipped && !loader.cancel) toast('Please choose photos or a ZIP with photos.'); return; }
+  if (!items.length && !opts.keepSession) newSession();
+  const total = files.length;
+  let added = 0, failed = 0, firstNew = null;
+  let portion = 6, rest = 40, inPortion = 0, portionTime = 0, lastSave = Date.now();
+  for (let i = 0; i < total; i++) {
+    if (loader.cancel) break;
+    loadUI(`Loading ${i + 1} of ${total}…`, i, total);
+    const file = files[i];
+    const t0 = performance.now();
     let bmp;
     try { bmp = await decode(file); } catch (e) { failed++; continue; }
+    if (loader.cancel) { if (bmp.close) bmp.close(); break; }
     const seg = await Exif.segment(file);
     const item = {
-      uid: (opts.uids && opts.uids[added + failed]) || uidGen(),
+      uid: (opts.uids && opts.uids[i]) || uidGen(),
       file, name: file.name || '', type: file.type || 'image/jpeg', lastModified: file.lastModified || Date.now(),
       seg, info: seg ? Exif.info(seg) : null,
       w: bmp.width, h: bmp.height,
       small: scaledCanvas(bmp, bmp.width, bmp.height, 200),
       preview: null,
-      edits: (opts.edits && opts.edits[added + failed]) || defaultEdits()
+      edits: Object.assign(defaultEdits(), (opts.edits && opts.edits[i]) || {}),
+      mark: (opts.marks && opts.marks[i]) || null
     };
     if (bmp.close) bmp.close();
+    if (settings.sessions > 0 && !opts.fromSession) {
+      try { await DB.put('files', { uid: item.uid, blob: file, name: item.name }); } catch (e) { console.warn('Could not store file', e); }
+    }
     items.push(item);
     added++;
-    if (settings.sessions > 0 && !opts.fromSession) DB.put('files', { uid: item.uid, blob: file, name: item.name }).catch(() => {});
+    if (!firstNew) {
+      firstNew = item;
+      showEditor();
+      renderStrip();
+      items.forEach(updateThumb);
+      selectItem(opts.current && byUid(opts.current) ? opts.current : (curUid && cur() ? curUid : item.uid), true);
+    } else {
+      appendThumb(item);
+      updateThumb(item);
+      if (opts.current === item.uid) selectItem(item.uid);
+    }
+    // adaptive pacing: fast device → bigger portions, short pauses; slow → smaller portions, longer pauses
+    portionTime += performance.now() - t0;
+    if (++inPortion >= portion) {
+      const avg = portionTime / inPortion;
+      if (avg < 150) { portion = Math.min(25, portion + 3); rest = Math.max(10, rest * 0.7); }
+      else if (avg > 450) { portion = Math.max(3, portion - 2); rest = Math.min(150, rest * 1.5); }
+      inPortion = 0; portionTime = 0;
+      updateStripMarks();
+      if (Date.now() - lastSave > 3000) { lastSave = Date.now(); await saveSessionNow(); }
+      await pause(rest);
+    } else await pause(0);
   }
-  showBusy(false);
+  const cancelled = loader.cancel;
+  loadUI(null);
   if (failed) toast(`${failed} file(s) could not be opened${files.some((f) => /hei[cf]/i.test(f.type + f.name)) ? ' — HEIC is not supported by this browser' : ''}.`, 4000);
+  else if (cancelled) toast(`Loading stopped — ${added} photo${added === 1 ? '' : 's'} kept.`);
   if (!added) { if (!items.length) showStart(); return; }
-  showEditor();
-  if (!curUid || !cur()) curUid = items[items.length - added].uid;
-  if (opts.current && byUid(opts.current)) curUid = opts.current;
-  renderStrip();
-  items.forEach(updateThumb);
-  selectItem(curUid, true);
-  scheduleSave();
+  updateStripMarks();
+  await saveSessionNow();
 }
+$('loadCancel').addEventListener('click', () => { loader.cancel = true; $('loadText').textContent = 'Stopping…'; });
 
 /* =========================================================
  * Views
@@ -878,17 +928,19 @@ function showStart() {
   refreshSessions();
 }
 function showEditor() {
+  if ($('editorView').hidden) pushView('editor');
   $('startView').hidden = true;
   $('editorView').hidden = false;
   requestAnimationFrame(() => Ruler.redrawAll());
 }
 function showBusy(on) { $('busy').hidden = !on; }
 
-$('brand').addEventListener('click', goHome);
+$('brand').addEventListener('click', () => { if (history.state && history.state.view === 'editor') history.back(); else goHome(); });
 $('brand').addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); goHome(); } });
 async function goHome() {
   if (!items.length) return;
-  if (settings.sessions === 0 && !confirm('Session saving is off in Settings — close these photos without saving?')) return;
+  if (settings.sessions === 0 && !confirm('Session saving is off in Settings — close these photos without saving?')) { pushView('editor'); return; }
+  loader.cancel = true;
   await saveSessionNow();
   items = []; curUid = null; compareUid = null; sessionId = null;
   previewLRU.length = 0; hist.undo = []; hist.redo = [];
@@ -1177,19 +1229,20 @@ function hideAlt() {
 /* =========================================================
  * Strip (thumbnails) — tap = compare, double-tap = edit
  * ======================================================= */
+function makeThumb(item) {
+  const b = document.createElement('button');
+  b.className = 'thumb';
+  b.dataset.uid = item.uid;
+  const img = document.createElement('img');
+  img.alt = '';
+  b.appendChild(img);
+  item.thumbEl = b;
+  return b;
+}
 function renderStrip() {
   const strip = $('strip');
   strip.innerHTML = '';
-  for (const item of items) {
-    const b = document.createElement('button');
-    b.className = 'thumb';
-    b.dataset.uid = item.uid;
-    const img = document.createElement('img');
-    img.alt = '';
-    b.appendChild(img);
-    item.thumbEl = b;
-    strip.appendChild(b);
-  }
+  for (const item of items) strip.appendChild(makeThumb(item));
   const add = document.createElement('button');
   add.className = 'thumb add';
   add.textContent = '+';
@@ -1198,44 +1251,91 @@ function renderStrip() {
   strip.appendChild(add);
   updateStripMarks();
 }
+function appendThumb(item) {
+  const strip = $('strip');
+  strip.insertBefore(makeThumb(item), strip.querySelector('.thumb.add'));
+  updateStripMarks();
+}
+function isEdited(e) {
+  const g = e.geo || {};
+  return TOOLS.some((t) => e.adj[t.k]) || (e.filter && e.filter.id !== 'none') ||
+    g.rot || g.flipH || g.flipV || g.angle || !!g.crop || Object.keys(e.meta || {}).length > 0;
+}
 function updateStripMarks() {
   for (const item of items) {
     const b = item.thumbEl;
     if (!b) continue;
     b.classList.toggle('current', item.uid === curUid);
     b.classList.toggle('compare', item.uid === compareUid);
-    b.querySelectorAll('.tag, .edit-btn').forEach((x) => x.remove());
+    b.querySelectorAll('.tag, .dot-ed, .mark').forEach((x) => x.remove());
     if (item.uid === curUid) { const t = document.createElement('span'); t.className = 'tag'; t.textContent = 'EDIT'; b.appendChild(t); }
-    if (item.uid === compareUid) {
-      const t = document.createElement('span'); t.className = 'tag'; t.textContent = 'VS'; b.appendChild(t);
-      const e = document.createElement('span'); e.className = 'edit-btn'; e.textContent = '✎'; e.title = 'Edit this photo';
-      e.setAttribute('role', 'button'); e.dataset.edit = '1';
-      b.appendChild(e);
+    if (item.uid === compareUid) { const t = document.createElement('span'); t.className = 'tag'; t.textContent = 'VS'; b.appendChild(t); }
+    if (isEdited(item.edits)) { const d = document.createElement('span'); d.className = 'dot-ed'; d.title = 'Edited'; b.appendChild(d); }
+    if (item.mark) {
+      const m = document.createElement('span');
+      m.className = 'mark ' + item.mark;
+      m.textContent = item.mark === 'needs' ? '🧀' : '✓';
+      m.title = item.mark === 'needs' ? 'Needs cheese' : 'Pleased me';
+      b.appendChild(m);
     }
   }
-  const multi = items.length > 1;
-  $('stripHint').hidden = !multi;
+  $('stripHint').hidden = items.length < 2;
   $('allCount').textContent = items.length;
+  const pleased = items.filter((i) => i.mark === 'pleased').length;
+  $('pleasedCount').textContent = pleased;
+  $('pleasedSeg').hidden = !pleased;
+  if (!pleased && exportScope === 'pleased') { exportScope = 'all'; setSegment($('scopeToggle'), 'scope', 'all'); }
   $('removeBtn').disabled = !items.length;
+  const it = cur();
+  $('markBtn').classList.toggle('active', !!(it && it.mark));
 }
-let lastThumbTap = { uid: null, t: 0 };
+// tap = edit this photo · double-tap = mark it for comparing (VS) · long press = marks
+let thumbTap = { uid: null, timer: null }, longPress = null, suppressClick = false;
+$('strip').addEventListener('pointerdown', (e) => {
+  const b = e.target.closest('.thumb'); if (!b || !b.dataset.uid) return;
+  longPress = { uid: b.dataset.uid, x: e.clientX, y: e.clientY, timer: setTimeout(() => {
+    suppressClick = true; longPress = null;
+    if (navigator.vibrate) navigator.vibrate(15);
+    openMarkMenu(b.dataset.uid);
+  }, 500) };
+});
+$('strip').addEventListener('pointermove', (e) => {
+  if (longPress && Math.hypot(e.clientX - longPress.x, e.clientY - longPress.y) > 8) { clearTimeout(longPress.timer); longPress = null; }
+});
+['pointerup', 'pointercancel'].forEach((ev) => $('strip').addEventListener(ev, () => { if (longPress) { clearTimeout(longPress.timer); longPress = null; } }));
+$('strip').addEventListener('contextmenu', (e) => { if (e.target.closest('.thumb')) e.preventDefault(); });
 $('strip').addEventListener('click', (e) => {
   const b = e.target.closest('.thumb');
   if (!b || !b.dataset.uid) return;
+  if (suppressClick) { suppressClick = false; return; }
   const uid = b.dataset.uid;
-  if (e.target.dataset.edit) { selectItem(uid); return; }
-  const now = Date.now();
-  if (lastThumbTap.uid === uid && now - lastThumbTap.t < 320) {
-    lastThumbTap = { uid: null, t: 0 };
-    selectItem(uid);
+  if (thumbTap.uid === uid && thumbTap.timer) {
+    clearTimeout(thumbTap.timer); thumbTap = { uid: null, timer: null };
+    if (uid === curUid) return;
+    compareUid = compareUid === uid ? null : uid;
+    updateStripMarks();
+    if (compareUid) toast('Hold the photo to compare', 1600);
     return;
   }
-  lastThumbTap = { uid, t: now };
-  if (uid === curUid) return;
-  compareUid = compareUid === uid ? null : uid;
-  updateStripMarks();
-  if (compareUid) toast('Hold the photo to compare', 1600);
+  if (thumbTap.timer) clearTimeout(thumbTap.timer);
+  thumbTap = { uid, timer: setTimeout(() => { thumbTap = { uid: null, timer: null }; selectItem(uid); }, 260) };
 });
+
+/* Marks: needs cheese (clears itself on the next edit) · pleased me (stays) */
+let markUid = null;
+function openMarkMenu(uid) {
+  markUid = uid;
+  const it = byUid(uid); if (!it) return;
+  $('markTitle').textContent = it.name || 'Photo';
+  document.querySelectorAll('#markModal [data-mark]').forEach((b) => b.classList.toggle('active', (it.mark || '') === b.dataset.mark));
+  openModal('markModal');
+}
+document.querySelectorAll('#markModal [data-mark]').forEach((b) => b.addEventListener('click', () => {
+  const it = byUid(markUid);
+  if (it) { it.mark = b.dataset.mark || null; updateStripMarks(); scheduleSave(); }
+  closeModal('markModal');
+}));
+$('markBtn').addEventListener('click', () => { if (cur()) openMarkMenu(curUid); });
 
 function selectItem(uid, force) {
   if (uid === curUid && !force) return;
@@ -1503,10 +1603,12 @@ function editOnce(fn) {
   afterEditChange([it]);
 }
 function pushHistory(changes) {
+  for (const c of changes) { const it = byUid(c.uid); if (it && it.mark === 'needs') it.mark = null; }
   hist.undo.push(changes);
   while (hist.undo.length > settings.undo) hist.undo.shift();
   hist.redo = [];
   updateHistoryButtons();
+  updateStripMarks();
   scheduleSave();
 }
 function applyHistory(from, to, which) {
@@ -1517,6 +1619,7 @@ function applyHistory(from, to, which) {
   to.push(changes);
   updateHistoryButtons();
   afterEditChange(touched);
+  updateStripMarks();
   scheduleSave();
 }
 $('undoBtn').addEventListener('click', () => applyHistory(hist.undo, hist.redo, 'before'));
@@ -2192,6 +2295,11 @@ $('exportToggle').addEventListener('click', () => {
   }
 });
 let exportScope = 'one', exportFormat = settings.format;
+function exportList() {
+  if (exportScope === 'all') return items.slice();
+  if (exportScope === 'pleased') return items.filter((i) => i.mark === 'pleased');
+  return cur() ? [cur()] : [];
+}
 segment($('scopeToggle'), 'scope', (s) => { exportScope = s; updateNamePreview(); });
 segment($('formatToggle'), 'format', (f) => { exportFormat = f; syncExportUI(); updateNamePreview(); });
 const qualityRuler = new Ruler($('qualityRuler'), {
@@ -2232,7 +2340,7 @@ function exportNames(list, fmt) {
 }
 function updateNamePreview() {
   const it = cur(); if (!it) return;
-  const list = exportScope === 'all' ? items : [it];
+  const list = exportList();
   const names = exportNames(list, exportFormat);
   let txt;
   if (list.length === 1) txt = names[0];
@@ -2273,7 +2381,8 @@ let exporting = false;
 async function doExport(fmt, quality, btn) {
   if (exporting) return;
   const it = cur(); if (!it) return;
-  const list = exportScope === 'all' ? items.slice() : [it];
+  const list = exportList();
+  if (!list.length) { toast('No photos to save'); return; }
   const names = exportNames(list, fmt);
   exporting = true;
   const label = btn.textContent;
@@ -2315,6 +2424,9 @@ $('jpg75Btn').addEventListener('click', () => doExport('jpg', 75, $('jpg75Btn'))
 function newSession() { sessionId = 's_' + uidGen(); sessionCreated = Date.now(); hist.undo = []; hist.redo = []; }
 let saveTimer = null;
 function scheduleSave() { clearTimeout(saveTimer); saveTimer = setTimeout(saveSessionNow, 800); }
+// save right away when the app goes to the background or is closed
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveSessionNow(); });
+window.addEventListener('pagehide', () => saveSessionNow());
 async function saveSessionNow() {
   clearTimeout(saveTimer);
   if (!sessionId || !items.length || settings.sessions <= 0) return;
@@ -2322,7 +2434,7 @@ async function saveSessionNow() {
     const thumb = await new Promise((res) => smallRender(items[0]).toBlob(res, 'image/jpeg', 0.7));
     await DB.put('sessions', {
       id: sessionId, created: sessionCreated, updated: Date.now(), current: curUid, thumb,
-      items: items.map((i) => ({ uid: i.uid, name: i.name, type: i.type, lastModified: i.lastModified, edits: i.edits }))
+      items: items.map((i) => ({ uid: i.uid, name: i.name, type: i.type, lastModified: i.lastModified, edits: i.edits, mark: i.mark || null }))
     });
     await pruneSessions();
   } catch (e) { console.warn('Session save failed', e); }
@@ -2368,16 +2480,16 @@ async function refreshSessions() {
 async function restoreSession(id) {
   const s = await DB.get('sessions', id);
   if (!s) { refreshSessions(); return; }
-  const files = [], uids = [], edits = [];
+  const files = [], uids = [], edits = [], marks = [];
   for (const it of s.items) {
     const rec = await DB.get('files', it.uid).catch(() => null);
     if (!rec || !rec.blob) continue;
     files.push(new File([rec.blob], it.name || '', { type: it.type || rec.blob.type, lastModified: it.lastModified }));
-    uids.push(it.uid); edits.push(it.edits);
+    uids.push(it.uid); edits.push(it.edits); marks.push(it.mark || null);
   }
   if (!files.length) { toast('The photos of this session are no longer available.'); await DB.del('sessions', id); refreshSessions(); return; }
   sessionId = s.id; sessionCreated = s.created; hist.undo = []; hist.redo = [];
-  await addFiles(files, { keepSession: true, fromSession: true, uids, edits, current: s.current });
+  await addFiles(files, { keepSession: true, fromSession: true, uids, edits, marks, current: s.current });
 }
 
 /* =========================================================
@@ -2434,8 +2546,7 @@ document.addEventListener('keyup', (e) => { if (e.key === ' ') hideAlt(); });
  * Share target & service worker
  * ======================================================= */
 async function pickUpShared() {
-  if (!new URLSearchParams(location.search).has('share') || !('caches' in window)) return;
-  history.replaceState(null, '', '/');
+  if (!('caches' in window)) return;
   try {
     const cache = await caches.open('cheese-share');
     const keys = await cache.keys();
@@ -2456,6 +2567,30 @@ if ('serviceWorker' in navigator) {
 }
 
 /* =========================================================
+ * Back button: editor → start screen; on the start screen press twice to close
+ * ======================================================= */
+function pushView(view) { if (!history.state || history.state.view !== view) history.pushState({ view }, ''); }
+let lastBack = 0;
+window.addEventListener('popstate', () => {
+  const openModalEl = [...document.querySelectorAll('.modal-bg')].find((m) => !m.hidden);
+  if (openModalEl) {
+    openModalEl.hidden = true;
+    if (openModalEl.id === 'settingsModal') applySettingsForm();
+    history.pushState({ view: $('editorView').hidden ? 'start' : 'editor' }, '');
+    return;
+  }
+  if (!$('editorView').hidden) { goHome(); return; }
+  if (Date.now() - lastBack < 2000) { history.back(); return; }
+  lastBack = Date.now();
+  toast('Press back again to close', 2000);
+  history.pushState({ view: 'start' }, '');
+});
+function initHistory() {
+  history.replaceState({ view: 'base' }, '', location.pathname);
+  history.pushState({ view: 'start' }, '');
+}
+
+/* =========================================================
  * Init
  * ======================================================= */
 document.querySelectorAll('.ver').forEach((el) => { el.textContent = 'v' + APP_VERSION; });
@@ -2469,5 +2604,7 @@ $('qualityValue').textContent = settings.quality + '%';
 syncExportUI();
 applyPin();
 updateHistoryButtons();
+const sharedLaunch = new URLSearchParams(location.search).has('share');
+initHistory();
 showStart();
-pickUpShared();
+if (sharedLaunch) pickUpShared();

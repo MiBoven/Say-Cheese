@@ -1,5 +1,14 @@
 # Changelog
 
+### 0.4.0 — 2026-11-29 — Marks, loading progress, back button
+- Photo row: tap = edit, double-tap = compare (VS); ✎ button removed
+- Blue dot on edited photos; long press (or 🧀 button) to mark "Needs cheese" (clears itself after the next edit) or "Pleased me" (green, stays)
+- Export option "Pleased" for photos marked "Pleased me"
+- Progress bar with Cancel while unpacking/loading; thumbnails appear one by one
+- Adaptive loading: portion size and pauses adjust to the device's speed (3–25 photos, 10–150 ms)
+- Sessions are saved right after loading, during long loads and when the app goes to the background — fixes sessions missing after loading (especially ZIPs)
+- Back button: editor → start screen; on the start screen press twice to close; closes open dialogs
+
 ### 0.3.0 — 2026-11-29 — Auto profiles
 - 14 auto profiles in the Adjust tab: Auto, Sunny, Cloudy, Indoor, Indoor + Lamp, Food, Portrait, Night, Backlight, Sunset, Nature, Snow & Beach, City, Document
 - Each photo is analysed (brightness, clipping, colour cast, colourfulness, skin tones); the profile sets the normal sliders, small deviations are left alone

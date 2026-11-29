@@ -15,6 +15,8 @@ A privacy-friendly photo editor that runs entirely in your browser. Adjust light
 - **Keeping GPS on Android:** a website cannot request `ACCESS_MEDIA_LOCATION` (that's a permission for installed Android apps). Use **Files** and browse via *Internal storage → DCIM → Camera* (not "Images"/"Recent"), turn off "Remove location data" when sharing from the Samsung gallery, or load the photos as a ZIP
 - Share photos (or a ZIP) from the Android gallery straight to the installed app (Web Share Target)
 - Supported: JPG, PNG, WebP, AVIF, GIF, BMP — and HEIC where the browser can decode it (Safari)
+- **Progress bar** while unpacking/loading ("Loading 12 of 80…") with **Cancel** (photos loaded so far are kept); thumbnails appear one by one and you can start editing the first photo right away
+- Loading runs in portions with short pauses so the phone isn't overloaded — the app measures how long each photo takes and adapts automatically (3–25 photos per portion, 10–150 ms pause)
 
 ### Editing
 - **Adjust**: Exposure, Contrast, Highlights, Shadows, Saturation, Vibrance, Temperature, Tint, Fade, Sharpness, Vignette
@@ -62,10 +64,14 @@ At the top of the **Adjust** tab. Each photo is **analysed** (brightness distrib
 - Filters stay on top: e.g. with Sepia, the profile still corrects brightness and contrast underneath the look
 - "Reset all adjustments" also removes the auto profile
 
-### Comparing
-- **Press and hold the photo** to see the original
-- The photo row below the image: **tap** a photo to mark it for comparing (yellow, "VS") — holding the main photo then shows that photo instead of the original. Tap again to unmark
-- **Double-tap** a photo in the row (or tap ✎ on the marked one) to edit it
+### Photo row & comparing
+- **Tap** a photo in the row to edit it
+- **Double-tap** a photo to mark it for comparing (yellow, "VS") — holding the main photo then shows that photo instead of the original; double-tap again to unmark
+- **Press and hold the main photo** to see the original (or the VS photo)
+- **Blue dot** = photo has been edited
+- **Long press** a photo in the row (or the 🧀 button in the toolbar) to mark it:
+  - 🧀 **Needs cheese** — a reminder to come back to it; disappears automatically after your next edit of that photo
+  - ✓ **Pleased me** (green) — stays; these photos can be exported on their own
 - Space bar works as "hold" on desktop
 
 ### Batch editing
@@ -79,14 +85,19 @@ Under the photo: camera, aperture, shutter speed, ISO, focal length, date, size 
 
 ### Export
 - The **Export** button below the tools opens the export area (closed by default)
-- **This photo** or **All photos**, as **JPG** (default), PNG or WebP, quality on an infinity scale (default 92 %)
+- **This photo**, **All** or **Pleased** (only shown when photos are marked "Pleased me"), as **JPG** (default), PNG or WebP, quality on an infinity scale (default 92 %)
 - **JPG75 is Enough** button: saves as JPG with 75 % quality in one tap
 - Several photos are bundled into one ZIP: `PleasedCheese_YYYYMMDD-hhmmss.zip` (or separate files, see Settings)
 - File names: the original name is kept (with the new extension). Photos without a real name — e.g. the numeric names Android's photo picker hands out (`1000034567.jpg`) — become `PleasedCheese_YYYYMMDD-hhmmss`, using the capture time (or the current time if unknown). Duplicates get `_2`, `_3`, …
 - Metadata (date, camera data, **GPS location**) is kept in JPG files; orientation is reset because the pixels are already upright, and the old embedded thumbnail is removed
 
 ### Sessions
-- The last **3 sessions** (original photos + all edits) are saved automatically in this browser and can be restored or deleted from "Recent sessions" on the start screen; the number is adjustable (0 = off)
+- The last **3 sessions** (original photos + all edits + marks) are saved automatically — right after loading, during long loads, and whenever the app goes to the background or is closed in this browser and can be restored or deleted from "Recent sessions" on the start screen; the number is adjustable (0 = off)
+
+### Back button
+- In the editor, **Back** returns to the start screen (the session is saved)
+- On the start screen, press **Back twice** within 2 seconds to close the app
+- Back also closes an open dialog
 
 ### General
 - **Pin** button keeps the photo visible at the top while you scroll through the tools
