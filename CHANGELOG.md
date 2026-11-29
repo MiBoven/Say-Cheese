@@ -1,5 +1,15 @@
 # Changelog
 
+### 0.3.0 — 2026-11-29 — Auto profiles
+- 14 auto profiles in the Adjust tab: Auto, Sunny, Cloudy, Indoor, Indoor + Lamp, Food, Portrait, Night, Backlight, Sunset, Nature, Snow & Beach, City, Document
+- Each photo is analysed (brightness, clipping, colour cast, colourfulness, skin tones); the profile sets the normal sliders, small deviations are left alone
+- Suggested profile (✦) from camera data + analysis, tap the hint to apply
+- Auto strength scale (0–150 %), keeps your own slider tweaks
+- Apply to all photos — each one analysed individually
+- Save own auto profiles (profile + your corrections), default names "Cheese 01", "Cheese 02", …
+- Paste can re-analyse the auto profile for each photo
+- Own filters also get "Cheese ##" as default name
+
 ### 0.2.0 — 2026-11-29 — Zoom, metadata editor, ZIP import
 - Zoom 1×–8× with pinch, mouse wheel or double-tap; pan with one finger/mouse; button to jump back to full view
 - Sharp detail when zoomed: the visible part is rendered from the full-resolution original

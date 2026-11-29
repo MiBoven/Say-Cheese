@@ -1,5 +1,5 @@
 /* Say Cheese service worker — offline cache + Android share target */
-const CACHE = 'cheese-v0.2.0';
+const CACHE = 'cheese-v0.3.0';
 const SHARE_CACHE = 'cheese-share';
 const SHELL = [
   '/',

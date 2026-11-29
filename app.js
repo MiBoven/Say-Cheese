@@ -3,7 +3,7 @@
  */
 'use strict';
 
-const APP_VERSION = '0.2.0';
+const APP_VERSION = '0.3.0';
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const clone = (o) => JSON.parse(JSON.stringify(o));
@@ -503,7 +503,8 @@ const defaultEdits = () => ({
   adj: Object.fromEntries(TOOLS.map((t) => [t.k, 0])),
   filter: { id: 'none', strength: 100 },
   geo: { rot: 0, flipH: false, flipV: false, angle: 0, crop: null, aspect: 'free' },
-  meta: {}
+  meta: {},
+  auto: null // { id, strength, vals, offs } — what the auto profile added to adj
 });
 
 let ownFilters = [];
@@ -1547,6 +1548,7 @@ $('pasteBtn').addEventListener('click', () => {
   pasteScope = items.length > 1 ? pasteScope : 'one';
   setSegment($('pasteScope'), 'scope', pasteScope);
   $('pasteScope').hidden = items.length < 2;
+  $('pasteAutoRow').hidden = !clipboard.auto;
   openModal('pasteModal');
 });
 $('pasteApply').addEventListener('click', () => {
@@ -1555,7 +1557,15 @@ $('pasteApply').addEventListener('click', () => {
   const changes = [];
   for (const it of targets.filter(Boolean)) {
     const before = clone(it.edits);
-    if (parts.adj) it.edits.adj = clone(clipboard.adj);
+    if (clipboard.auto && $('pasteAuto').checked && findAuto(clipboard.auto.id)) {
+      // the profile is re-analysed for this photo; with "Light & color" your own tweaks come along
+      if (parts.adj) { const tmp = clone(clipboard); removeAuto(tmp); it.edits.adj = tmp.adj; it.edits.auto = null; }
+      else removeAuto(it.edits);
+      applyAuto(it, it.edits, clipboard.auto.id, clipboard.auto.strength);
+    } else if (parts.adj) {
+      it.edits.adj = clone(clipboard.adj);
+      it.edits.auto = clipboard.auto ? clone(clipboard.auto) : null;
+    }
     if (parts.filter) it.edits.filter = clone(clipboard.filter);
     if (parts.geo) it.edits.geo = clone(clipboard.geo);
     if (JSON.stringify(before) !== JSON.stringify(it.edits)) changes.push({ uid: it.uid, before, after: clone(it.edits) });
@@ -1661,7 +1671,273 @@ function syncAdjust() {
   updateChipDots();
 }
 $('adjLabel').addEventListener('click', () => adjRuler.reset());
-$('resetAdjBtn').addEventListener('click', () => editOnce((ed) => { ed.adj = defaultEdits().adj; }));
+$('resetAdjBtn').addEventListener('click', () => editOnce((ed) => { ed.adj = defaultEdits().adj; ed.auto = null; }));
+
+/* =========================================================
+ * Auto profiles — analyse each photo, then set the sliders
+ * ======================================================= */
+// mid: target brightness · wb: how much of a colour cast is removed · warm: extra warmth
+// spread: target tonal range · sat: target colourfulness · sh: max shadow lift
+// hl: highlight recovery factor · sharp/vig: base sharpening/vignette · skin: protect skin tones
+const AUTO_PROFILES = [
+  { id: 'auto', name: 'Auto', mid: 0.46, wb: 0.85, warm: 0, spread: 0.78, sat: 0.26, sh: 35, hl: 1, sharp: 15 },
+  { id: 'sunny', name: 'Sunny', mid: 0.47, wb: 0.5, warm: 4, spread: 0.82, sat: 0.30, sh: 30, hl: 1.2, sharp: 15 },
+  { id: 'cloudy', name: 'Cloudy', mid: 0.48, wb: 0.5, warm: 14, spread: 0.80, sat: 0.31, sh: 25, hl: 0.8, sharp: 15 },
+  { id: 'indoor', name: 'Indoor', mid: 0.46, wb: 0.85, warm: 4, spread: 0.74, sat: 0.25, sh: 35, hl: 1, sharp: 10 },
+  { id: 'lamp', name: 'Indoor + Lamp', mid: 0.45, wb: 0.6, warm: 8, spread: 0.74, sat: 0.24, sh: 30, hl: 1, sharp: 10 },
+  { id: 'food', name: 'Food', mid: 0.50, wb: 0.7, warm: 10, spread: 0.80, sat: 0.36, sh: 30, hl: 1, sharp: 20, vig: 10 },
+  { id: 'portrait', name: 'Portrait', mid: 0.50, wb: 0.75, warm: 6, spread: 0.70, sat: 0.24, sh: 30, hl: 1, sharp: 8, vig: 10, skin: 1 },
+  { id: 'night', name: 'Night', mid: 0.32, wb: 0.4, warm: 0, spread: 0.80, sat: 0.26, sh: 15, hl: 1.4, sharp: 4, maxExp: 45 },
+  { id: 'backlight', name: 'Backlight', mid: 0.48, wb: 0.6, warm: 0, spread: 0.70, sat: 0.27, sh: 70, hl: 1.5, sharp: 12 },
+  { id: 'sunset', name: 'Sunset', mid: 0.40, wb: 0, warm: 12, spread: 0.82, sat: 0.38, sh: 15, hl: 1.3, sharp: 12 },
+  { id: 'nature', name: 'Nature', mid: 0.46, wb: 0.5, warm: 4, spread: 0.80, sat: 0.32, sh: 30, hl: 1, sharp: 18 },
+  { id: 'snow', name: 'Snow & Beach', mid: 0.62, wb: 0.85, warm: 0, spread: 0.78, sat: 0.27, sh: 20, hl: 1.2, sharp: 12 },
+  { id: 'city', name: 'City', mid: 0.45, wb: 0.6, warm: 0, spread: 0.84, sat: 0.24, sh: 30, hl: 1.1, sharp: 22 },
+  { id: 'document', name: 'Document', mid: 0.62, wb: 1, warm: 0, spread: 0.92, sat: 0.18, sh: 40, hl: 0.6, sharp: 30 }
+];
+const AUTO_KEYS = ['exposure', 'contrast', 'highlights', 'shadows', 'saturation', 'vibrance', 'temperature', 'tint', 'sharpness', 'vignette'];
+let ownAutos = [];
+try { ownAutos = JSON.parse(localStorage.getItem('cheese-autoprofiles') || '[]'); } catch (e) { ownAutos = []; }
+function saveOwnAutos() { try { localStorage.setItem('cheese-autoprofiles', JSON.stringify(ownAutos)); } catch (e) { /* ignore */ } }
+const findAuto = (id) => AUTO_PROFILES.find((p) => p.id === id) || ownAutos.find((p) => p.id === id) || null;
+function nextCheeseName() {
+  let n = 0;
+  for (const x of [...ownFilters, ...ownAutos]) { const m = /^Cheese (\d+)$/.exec(x.name); if (m) n = Math.max(n, +m[1]); }
+  return 'Cheese ' + pad(n + 1);
+}
+
+// Image statistics of the (cropped) photo, from its 200 px copy
+function analyze(item) {
+  const key = JSON.stringify(item.edits.geo);
+  if (item.anaKey === key) return item.ana;
+  const g = drawGeometry(item.small, item.small.width, item.small.height, item.edits.geo);
+  const d = g.getContext('2d').getImageData(0, 0, g.width, g.height).data;
+  const hist = new Uint32Array(256);
+  let n = 0, sumL = 0, sumSat = 0, hi = 0, lo = 0, skin = 0, green = 0, brightNeutral = 0;
+  let nr = 0, ng = 0, nb = 0, nn = 0, mr = 0, mg = 0, mb = 0, mn = 0;
+  for (let i = 0; i < d.length; i += 4) {
+    if (d[i + 3] < 128) continue;
+    const R = d[i], G = d[i + 1], B = d[i + 2];
+    const r = R / 255, gg = G / 255, b = B / 255;
+    const L = 0.2126 * r + 0.7152 * gg + 0.0722 * b;
+    const mx = Math.max(r, gg, b), mi = Math.min(r, gg, b), sat = mx - mi;
+    hist[Math.min(255, (L * 255) | 0)]++;
+    n++; sumL += L; sumSat += sat;
+    if (L > 0.98) hi++;
+    if (L < 0.02) lo++;
+    if (L > 0.15 && L < 0.9) {
+      mr += r; mg += gg; mb += b; mn++;
+      if (sat < 0.3) { nr += r; ng += gg; nb += b; nn++; }
+    }
+  }
+  n = n || 1;
+  const pct = (q) => { let acc = 0; const t = q * n; for (let i = 0; i < 256; i++) { acc += hist[i]; if (acc >= t) return i / 255; } return 1; };
+  const useNeutral = nn > n * 0.03;
+  const cast = useNeutral ? { r: nr / nn, g: ng / nn, b: nb / nn } : mn ? { r: mr / mn, g: mg / mn, b: mb / mn } : null;
+  // second pass on cast-neutralised colours, so a yellow lamp isn't mistaken for skin
+  const kr = cast ? cast.g / Math.max(0.01, cast.r) : 1, kb = cast ? cast.g / Math.max(0.01, cast.b) : 1;
+  for (let i = 0; i < d.length; i += 4) {
+    if (d[i + 3] < 128) continue;
+    const R = Math.min(255, d[i] * kr), G = d[i + 1], B = Math.min(255, d[i + 2] * kb);
+    const mx = Math.max(R, G, B), mi = Math.min(R, G, B), sat = (mx - mi) / 255;
+    const L = (0.2126 * R + 0.7152 * G + 0.0722 * B) / 255;
+    if (R > 95 && G > 40 && B > 20 && R > G && R > B && R - G > 15 && R - B > 30 && sat < 0.65 && L > 0.2 && L < 0.88) skin++;
+    if (G > R * 1.08 && G > B * 1.02 && sat > 0.1) green++;
+    if (L > 0.7 && sat < 0.12) brightNeutral++;
+  }
+  item.ana = {
+    p1: pct(0.01), p5: pct(0.05), p25: pct(0.25), p50: pct(0.5), p95: pct(0.95), p99: pct(0.99),
+    mean: sumL / n, sat: sumSat / n, clipHi: hi / n, clipLo: lo / n,
+    cast, skin: skin / n, green: green / n, brightNeutral: brightNeutral / n
+  };
+  item.anaKey = key;
+  return item.ana;
+}
+
+// Full-strength slider values for a built-in profile
+function computeAuto(pr, st, info) {
+  const curve = (L, e) => { const m = Math.pow(2, (e / 100) * 1.5); return (L * m) / (1 + (m - 1) * L); };
+  const out = {};
+  // white balance: neutralise the cast of near-grey pixels (partly, per profile)
+  let temperature = 0, tint = 0;
+  const c = st.cast;
+  if (c && c.r > 0.01 && c.b > 0.01 && c.g > 0.01) {
+    const t = clamp(((c.b - c.r) / (0.2 * (c.r + c.b))) * 100, -100, 100) * pr.wb;
+    const r2 = c.r * (1 + 0.2 * t / 100), b2 = c.b * (1 - 0.2 * t / 100);
+    tint = clamp(((1 - (r2 + b2) / 2 / c.g) / 0.12) * 100, -40, 40) * pr.wb * 0.8;
+    temperature = t;
+  }
+  if (st.skin > 0.08) { temperature *= 0.85; tint *= 0.7; } // gentler on skin tones
+  temperature += pr.warm;
+  // exposure: bring the mid-tones to the profile's target
+  const Lref = clamp(0.5 * st.p50 + 0.5 * st.mean, 0.02, 0.98);
+  const m = (pr.mid * (1 - Lref)) / (Lref * (1 - pr.mid));
+  // small deviations are left alone (a good photo should stay as it is)
+  const calm = (diff, zone) => Math.min(1, Math.max(0, (Math.abs(diff) - zone * 0.4) / zone));
+  const exposure = clamp((Math.log2(m) / 1.5) * 100 * 0.85 * calm(Lref - pr.mid, 0.12), -60, pr.maxExp || 70);
+  // highlights & shadows
+  const p99 = curve(st.p99, exposure), p5 = curve(st.p5, exposure), p95 = curve(st.p95, exposure);
+  let highlights = 0;
+  if (st.clipHi > 0.01 || p99 > 0.97) highlights = -clamp((st.clipHi * 600 + Math.max(0, p99 - 0.9) * 200) * pr.hl, 0, 70);
+  let shadows = 0;
+  if (p5 < 0.08) shadows = clamp((0.08 - p5) * 500 + st.clipLo * 300, 0, pr.sh);
+  if (pr.id === 'backlight') shadows = Math.max(shadows, clamp((0.35 - curve(st.p25, exposure)) * 200, 0, pr.sh));
+  // contrast towards the profile's tonal range
+  const sd = pr.spread - (p95 - p5);
+  const contrast = clamp(sd * 80 * calm(sd, 0.12), -25, 30);
+  // colourfulness
+  const deficit = pr.sat - st.sat;
+  const cs = calm(deficit, 0.06);
+  let vibrance = clamp(deficit * 220 * cs, -25, 45), saturation = clamp(deficit * 60 * cs, -10, 15);
+  if (st.skin > 0.08 || pr.skin) { vibrance *= 0.6; saturation = Math.min(saturation, 5); }
+  // sharpening depends on noise (ISO)
+  const iso = (info && info.iso) || 0;
+  const sharpness = iso >= 3200 ? 3 : iso >= 1600 ? Math.min(pr.sharp, 6) : pr.sharp;
+  Object.assign(out, { exposure, contrast, highlights, shadows, saturation, vibrance, temperature, tint, sharpness, vignette: pr.vig || 0 });
+  for (const k in out) out[k] = Math.round(out[k]);
+  return out;
+}
+
+// Which profile fits? (camera data + image statistics) — only a suggestion
+function suggestAuto(item) {
+  const st = analyze(item), i = metaOf(item);
+  const d = Exif.parseDate(i.date), hour = d ? d.getHours() : -1;
+  const warmCast = st.cast ? st.cast.r / Math.max(0.01, st.cast.b) : 1;
+  if ((i.iso || 0) >= 1600 || (i.exposure >= 1 / 15 && st.mean < 0.3) || (st.mean < 0.18 && hour >= 0 && (hour >= 20 || hour < 6))) return 'night';
+  if (st.brightNeutral > 0.45 && st.mean > 0.55 && st.sat < 0.15) return 'document';
+  if (st.clipHi > 0.04 && st.p25 < 0.2) return 'backlight';
+  if (st.skin > 0.15) return 'portrait';
+  if (i.flash != null && i.flash & 1) return 'indoor';
+  if (warmCast > 1.45 && st.mean < 0.5) return 'lamp';
+  if (hour >= 16 && hour <= 21 && warmCast > 1.3 && st.sat > 0.25) return 'sunset';
+  if (st.brightNeutral > 0.3 && st.mean > 0.55) return 'snow';
+  if (st.green > 0.3) return 'nature';
+  if ((i.iso || 999) <= 100 && st.mean > 0.42) return 'sunny';
+  if (warmCast < 0.95 && st.sat < 0.2) return 'cloudy';
+  return 'auto';
+}
+
+// What profile `id` (built-in or own) adds to the sliders of `item`
+function autoContribution(item, id) {
+  const p = findAuto(id);
+  if (!p) return null;
+  const base = p.base ? findAuto(p.base) : p;
+  if (!base) return null;
+  return { vals: computeAuto(base, analyze(item), metaOf(item)), offs: p.offs ? clone(p.offs) : {}, strength: p.base ? p.strength : 100 };
+}
+function removeAuto(ed) {
+  const a = ed.auto;
+  if (!a) return;
+  for (const k of AUTO_KEYS) ed.adj[k] -= (a.vals[k] || 0) * a.strength / 100 + (a.offs[k] || 0);
+  for (const k of AUTO_KEYS) ed.adj[k] = clamp(Math.round(ed.adj[k]), RANGE[k][0], RANGE[k][1]);
+  ed.auto = null;
+}
+function applyAuto(item, ed, id, strength) {
+  removeAuto(ed);
+  const c = autoContribution(item, id);
+  if (!c) return;
+  const s = strength != null ? strength : c.strength;
+  for (const k of AUTO_KEYS) ed.adj[k] = clamp(Math.round(ed.adj[k] + c.vals[k] * s / 100 + (c.offs[k] || 0)), RANGE[k][0], RANGE[k][1]);
+  ed.auto = { id, strength: s, vals: c.vals, offs: c.offs };
+}
+function setAutoStrength(ed, s) {
+  const a = ed.auto; if (!a) return;
+  for (const k of AUTO_KEYS) ed.adj[k] = clamp(Math.round(ed.adj[k] + (a.vals[k] || 0) * (s - a.strength) / 100), RANGE[k][0], RANGE[k][1]);
+  a.strength = s;
+}
+
+function buildAutoChips() {
+  const box = $('autoChips');
+  box.innerHTML = '';
+  for (const p of [...AUTO_PROFILES, ...ownAutos]) {
+    const b = document.createElement('button');
+    b.className = 'chip' + (p.base ? ' own' : '');
+    b.dataset.id = p.id;
+    b.textContent = p.name;
+    box.appendChild(b);
+  }
+}
+$('autoChips').addEventListener('click', (e) => {
+  const b = e.target.closest('.chip'); if (!b) return;
+  const it = cur(); if (!it) return;
+  const id = b.dataset.id;
+  editOnce((ed) => { if (ed.auto && ed.auto.id === id) removeAuto(ed); else applyAuto(it, ed, id); });
+});
+const autoRuler = new Ruler($('autoStrengthRuler'), {
+  min: 0, max: 150, def: 100, label: 50,
+  onStart: beginEdit,
+  onChange: (v) => { const it = cur(); if (!it || !it.edits.auto) return; setAutoStrength(it.edits, v); $('autoStrengthValue').textContent = v; syncAdjust(); requestRender(); },
+  onEnd: endEdit
+});
+$('autoStrengthLabel').addEventListener('click', () => autoRuler.reset());
+function syncAuto() {
+  const it = cur(); if (!it) return;
+  const a = it.edits.auto;
+  let sug = null;
+  try { sug = suggestAuto(it); } catch (e) { sug = null; }
+  $('autoChips').querySelectorAll('.chip').forEach((b) => {
+    b.classList.toggle('active', !!a && a.id === b.dataset.id);
+    b.classList.toggle('suggested', b.dataset.id === sug);
+    b.title = b.dataset.id === sug ? 'Suggested for this photo' : '';
+  });
+  const sp = findAuto(sug);
+  $('autoHint').textContent = sp ? 'suggested: ' + sp.name + ' (tap)' : 'analyses each photo — pick what fits';
+  $('autoHint').dataset.id = sp ? sp.id : '';
+  $('autoControls').hidden = !a;
+  if (a) {
+    autoRuler.setValue(a.strength);
+    $('autoStrengthValue').textContent = a.strength;
+    $('autoDeleteBtn').hidden = !(findAuto(a.id) || {}).base;
+    $('autoAllBtn').hidden = items.length < 2;
+  }
+}
+$('autoHint').addEventListener('click', () => {
+  const id = $('autoHint').dataset.id, it = cur();
+  if (id && it && !(it.edits.auto && it.edits.auto.id === id)) editOnce((ed) => applyAuto(it, ed, id));
+});
+$('autoAllBtn').addEventListener('click', () => {
+  const it = cur(); if (!it || !it.edits.auto) return;
+  const { id, strength } = it.edits.auto;
+  const changes = [];
+  showBusy(true);
+  for (const x of items) {
+    if (x === it) continue;
+    const before = clone(x.edits);
+    applyAuto(x, x.edits, id, strength);
+    if (JSON.stringify(before) !== JSON.stringify(x.edits)) changes.push({ uid: x.uid, before, after: clone(x.edits) });
+  }
+  showBusy(false);
+  if (changes.length) { pushHistory(changes); afterEditChange(changes.map((c) => byUid(c.uid))); }
+  toast(`${findAuto(id).name} applied to ${changes.length} more photo${changes.length === 1 ? '' : 's'} — each analysed individually`);
+});
+$('autoSaveBtn').addEventListener('click', () => openNameModal('auto'));
+$('autoDeleteBtn').addEventListener('click', () => {
+  const it = cur(); if (!it || !it.edits.auto) return;
+  const p = findAuto(it.edits.auto.id);
+  if (!p || !p.base || !confirm(`Delete auto profile "${p.name}"? Photos keep their current slider values.`)) return;
+  ownAutos = ownAutos.filter((x) => x.id !== p.id);
+  saveOwnAutos();
+  items.forEach((x) => { if (x.edits.auto && x.edits.auto.id === p.id) x.edits.auto = null; });
+  buildAutoChips();
+  syncAuto();
+});
+function saveOwnAuto(name) {
+  const it = cur(); if (!it || !it.edits.auto) return;
+  const a = it.edits.auto, p = findAuto(a.id);
+  const base = p && p.base ? p.base : a.id;
+  // your corrections = everything in the sliders that the profile's analysis didn't add
+  const offs = {};
+  for (const k of AUTO_KEYS) {
+    const v = Math.round(it.edits.adj[k] - (a.vals[k] || 0) * a.strength / 100);
+    if (v) offs[k] = v;
+  }
+  const np = { id: 'ua_' + uidGen(), name, base, strength: a.strength, offs };
+  ownAutos.push(np);
+  saveOwnAutos();
+  buildAutoChips();
+  editOnce((ed) => { ed.auto = { id: np.id, strength: a.strength, vals: a.vals, offs: clone(offs) }; });
+  toast(`Auto profile "${name}" saved`);
+}
 
 /* =========================================================
  * Filters panel
@@ -1727,23 +2003,34 @@ function syncFilters() {
   $('strengthValue').textContent = it.edits.filter.strength;
   $('deleteFilterBtn').hidden = !id.startsWith('u_');
 }
-$('saveFilterBtn').addEventListener('click', () => {
-  $('filterNameInput').value = '';
+let nameMode = 'filter';
+function openNameModal(mode) {
+  nameMode = mode;
+  $('nameModalTitle').textContent = mode === 'auto' ? 'Save auto profile' : 'Save filter';
+  $('nameModalSub').textContent = mode === 'auto'
+    ? 'Saves the profile together with your corrections. On other photos it analyses each photo again and adds your corrections on top.'
+    : 'Saves the current light, color and filter settings (not the crop).';
+  const inp = $('filterNameInput');
+  inp.value = nextCheeseName();
   openModal('filterNameModal');
-  setTimeout(() => $('filterNameInput').focus(), 50);
-});
-$('filterNameSave').addEventListener('click', saveOwnFilter);
-$('filterNameInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') saveOwnFilter(); });
-function saveOwnFilter() {
+  setTimeout(() => { inp.focus(); inp.select(); }, 50);
+}
+function saveName() {
+  const name = $('filterNameInput').value.trim() || nextCheeseName();
+  closeModal('filterNameModal');
+  if (nameMode === 'auto') saveOwnAuto(name); else saveOwnFilter(name);
+}
+$('saveFilterBtn').addEventListener('click', () => openNameModal('filter'));
+$('filterNameSave').addEventListener('click', saveName);
+$('filterNameInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') saveName(); });
+function saveOwnFilter(name) {
   const it = cur(); if (!it) return;
-  const name = $('filterNameInput').value.trim() || 'My filter ' + (ownFilters.length + 1);
   const f = { id: 'u_' + uidGen(), name, p: lookAsRecipe(it.edits) };
   ownFilters.push(f);
   saveOwnFilters();
-  closeModal('filterNameModal');
   buildFilterGrid();
   // switch the photo to the new filter, with adjustments folded into it
-  editOnce((ed) => { ed.adj = defaultEdits().adj; ed.filter = { id: f.id, strength: 100 }; });
+  editOnce((ed) => { ed.adj = defaultEdits().adj; ed.auto = null; ed.filter = { id: f.id, strength: 100 }; });
   updateFilterThumbs();
   toast(`Filter "${name}" saved`);
 }
@@ -1890,7 +2177,7 @@ window.addEventListener('resize', () => setTimeout(layoutCrop, 60));
   box.addEventListener('pointercancel', end);
 })();
 
-function syncPanels() { syncAdjust(); syncFilters(); syncCrop(); updateHistoryButtons(); }
+function syncPanels() { syncAuto(); syncAdjust(); syncFilters(); syncCrop(); updateHistoryButtons(); }
 
 /* =========================================================
  * Export
@@ -2174,6 +2461,7 @@ if ('serviceWorker' in navigator) {
 document.querySelectorAll('.ver').forEach((el) => { el.textContent = 'v' + APP_VERSION; });
 setTheme((() => { try { return localStorage.getItem('cheese-theme'); } catch (e) { return null; } })() || 'dark');
 buildChips();
+buildAutoChips();
 buildFilterGrid();
 setSegment($('formatToggle'), 'format', exportFormat);
 qualityRuler.setValue(settings.quality);

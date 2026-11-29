@@ -302,3 +302,15 @@ input[type=text], input[type=number], select {
 .meta-edit .acts { display: flex; flex-wrap: wrap; gap: 6px; }
 .meta-edit .acts .btn { flex: 1 1 auto; width: auto; margin: 0; }
 .meta-edit .hint { font-size: 11.5px; color: var(--text-secondary); margin: 0 0 6px; }
+
+/* Auto profiles */
+.auto-block { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 10px 10px 4px; margin-bottom: 12px; }
+.auto-head { font-size: 13px; margin: 0 2px 8px; color: var(--text-secondary); }
+#autoHint { cursor: pointer; }
+.auto-head b { color: var(--text); font-size: 14px; margin-right: 4px; }
+.auto-block .ruler-block { background: var(--surface-2); }
+.auto-block .btn-row .btn { margin-bottom: 8px; }
+.chip.suggested { border-color: #f5b301; }
+.chip.suggested::before { content: "✦ "; color: #f5b301; }
+.chip.active.suggested::before { color: inherit; }
+.chip.own::before { content: "★ "; }

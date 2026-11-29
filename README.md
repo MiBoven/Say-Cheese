@@ -21,7 +21,7 @@ A privacy-friendly photo editor that runs entirely in your browser. Adjust light
 - All values are set with an **infinity scale** (swipe left/right like in Samsung's editor); tap the tool name or double-tap the scale to reset it; mouse wheel works on desktop
 - Tools that are in use show a dot in their chip
 - **Filters**: Vivid, Punch, Warm, Golden, Cool, Matte, Vintage, Cinema, Mono, Noir, Sepia — each with a strength scale; previews show your photo with your adjustments
-- **Own filters**: "Save current look as filter" stores the current light/color/filter look (marked with ★); they stay in this browser and can be deleted again
+- **Own filters**: "Save current look as filter" stores the current light/color/filter look (marked with ★, name pre-filled as `Cheese 01`, `Cheese 02`, …); they stay in this browser and can be deleted again
 - **Crop**: free or fixed aspect ratio (Original, 1:1, 4:3, 3:4, 16:9, 9:16), drag corners/edges/the whole box, straighten (±45°, auto-zooms so no empty corners), rotate 90°, flip horizontally/vertically
 - **Undo / Redo**: 30 steps by default (adjustable in Settings); Ctrl+Z / Ctrl+Y on desktop
 
@@ -32,6 +32,35 @@ A privacy-friendly photo editor that runs entirely in your browser. Adjust light
 - From 2× on, the visible part is re-rendered from the **full-resolution original** shortly after you stop moving, so you see real detail
 - Holding the photo while zoomed shows the original/compare photo at the same zoom and position, and it can be moved too
 - Zoom is reset in the Crop tab
+
+### Auto profiles
+At the top of the **Adjust** tab. Each photo is **analysed** (brightness distribution, clipped highlights/shadows, colour cast of near-grey areas, colourfulness, skin tones — measured after removing the cast, so a yellow lamp isn't taken for skin) and the chosen profile **sets the normal sliders** — you see what it did and can fine-tune or undo it.
+
+| Profile | Character |
+|---|---|
+| Auto | balanced all-round correction |
+| Sunny | keeps highlights, a touch of warmth, crisp |
+| Cloudy | warmer, more contrast and colour |
+| Indoor | stronger white balance, lifts shadows |
+| Indoor + Lamp | removes most of the yellow lamp cast but keeps it cosy |
+| Food | brighter, warmer, juicier colours, light vignette |
+| Portrait | gentle on skin tones, softer contrast, little sharpening |
+| Night | stays dark, protects lights, hardly sharpens (noise) |
+| Backlight | strong shadow lift + highlight recovery |
+| Sunset | keeps the colours (no white balance), warm and saturated |
+| Nature | richer greens, crisp |
+| Snow & Beach | brightens, removes blue cast so snow/sand look white |
+| City | punchy contrast and detail, neutral colours |
+| Document | bright white paper, high contrast, desaturated |
+
+- Good photos are left (almost) alone — small deviations aren't "corrected"
+- **Suggestion (✦)**: camera data (flash, ISO, shutter speed, time of day) and the analysis mark a fitting profile; tap the hint to apply it. Nothing is applied automatically
+- **Auto strength** (0–150 %) scales only the profile's part — your own slider tweaks stay
+- **Apply to all photos**: every photo is analysed on its own (unlike copy/paste of fixed values)
+- **Save as auto profile** (name pre-filled as `Cheese 01`, `Cheese 02`, …): stores the profile **plus your corrections**; on other photos it analyses again and adds your corrections on top. Own profiles are marked ★ and can be deleted
+- **Paste** offers "Auto profile (re-analysed for each photo)"
+- Filters stay on top: e.g. with Sepia, the profile still corrects brightness and contrast underneath the look
+- "Reset all adjustments" also removes the auto profile
 
 ### Comparing
 - **Press and hold the photo** to see the original

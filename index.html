@@ -114,6 +114,24 @@
 
   <!-- Adjust -->
   <div class="panel" id="panel-adjust">
+    <div class="auto-block">
+      <div class="auto-head"><b>Auto</b> <span id="autoHint">analyses each photo — pick what fits</span></div>
+      <div class="chips" id="autoChips"></div>
+      <div id="autoControls" hidden>
+        <div class="ruler-block">
+          <div class="ruler-head">
+            <button class="ruler-label" id="autoStrengthLabel" title="Tap to reset">Auto strength</button>
+            <span class="ruler-value" id="autoStrengthValue">100</span>
+          </div>
+          <canvas class="ruler" id="autoStrengthRuler"></canvas>
+        </div>
+        <div class="btn-row">
+          <button class="btn ghost small" id="autoAllBtn">Apply to all photos</button>
+          <button class="btn ghost small" id="autoSaveBtn">Save as auto profile</button>
+        </div>
+        <button class="btn ghost small danger" id="autoDeleteBtn" hidden>Delete this auto profile</button>
+      </div>
+    </div>
     <div class="chips" id="adjChips"></div>
     <div class="ruler-block">
       <div class="ruler-head">
@@ -194,13 +212,14 @@
   </div>
 </section>
 
-<footer>Say Cheese · <span class="ver">v0.2.0</span></footer>
+<footer>Say Cheese · <span class="ver">v0.3.0</span></footer>
 
 <!-- ============ Modals ============ -->
 <div class="modal-bg" id="pasteModal" hidden>
   <div class="modal">
     <h2>Paste edits</h2>
     <label class="check"><input type="checkbox" id="pasteAdj" checked> Light &amp; color</label>
+    <label class="check" id="pasteAutoRow"><input type="checkbox" id="pasteAuto" checked> Auto profile (re-analysed for each photo)</label>
     <label class="check"><input type="checkbox" id="pasteFilter" checked> Filter</label>
     <label class="check"><input type="checkbox" id="pasteGeo"> Crop &amp; rotation</label>
     <p class="modal-sub">Apply to</p>
@@ -228,9 +247,9 @@
 
 <div class="modal-bg" id="filterNameModal" hidden>
   <div class="modal">
-    <h2>Save filter</h2>
-    <input type="text" id="filterNameInput" maxlength="24" placeholder="Name, e.g. Sunday Brunch">
-    <p class="modal-sub">Saves the current light, color and filter settings (not the crop).</p>
+    <h2 id="nameModalTitle">Save filter</h2>
+    <input type="text" id="filterNameInput" maxlength="24" placeholder="Cheese 01">
+    <p class="modal-sub" id="nameModalSub">Saves the current light, color and filter settings (not the crop).</p>
     <div class="btn-row">
       <button class="btn ghost" data-close>Cancel</button>
       <button class="btn" id="filterNameSave">Save</button>
@@ -259,7 +278,7 @@
   <div class="modal about">
     <img src="/icons/logo-512.png" alt="" class="about-logo">
     <h2>Say Cheese</h2>
-    <p class="modal-sub">For someone you like to please · <span class="ver">v0.2.0</span></p>
+    <p class="modal-sub">For someone you like to please · <span class="ver">v0.3.0</span></p>
     <p>Edit photos right in your browser: light, color, filters, crop and straighten, copy edits to other photos and save them all at once.</p>
     <p>Press and hold the photo to see the original — or the photo you picked in the row below for comparing. Pinch, scroll or double-tap to zoom in.</p>
     <p class="small">Privacy: everything runs on your device. No photo is uploaded, no tracking. Your last sessions are stored only in this browser.</p>
