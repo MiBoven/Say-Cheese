@@ -3,7 +3,7 @@
  */
 'use strict';
 
-const APP_VERSION = '0.6.1';
+const APP_VERSION = '0.7.0';
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const clone = (o) => JSON.parse(JSON.stringify(o));
@@ -13,7 +13,7 @@ const pad = (n, l = 2) => String(n).padStart(l, '0');
  * Settings
  * ======================================================= */
 const DEFAULT_SETTINGS = {
-  undo: 30, preview: 1600, format: 'jpg', quality: 92,
+  undo: 30, undoTotal: 1000, preview: 1600, format: 'jpg', quality: 92,
   keepMeta: true, zip: true, sessions: 3, pinned: false, fastDrag: false, cropOrig: false,
   stripMode: 'row', tile: 64, stripH: 220
 };
@@ -938,7 +938,11 @@ let tab = 'adjust';
 let adjTool = 'exposure';
 let clipboard = null;
 try { clipboard = JSON.parse(localStorage.getItem('cheese-clipboard') || 'null'); } catch (e) { clipboard = null; }
-const hist = { undo: [], redo: [] };
+// Undo/redo per photo. An entry may touch several photos (paste to all, auto to all…);
+// undoing it from any of them takes it back everywhere.
+const hist = { per: new Map(), all: [] };
+function histReset() { hist.per.clear(); hist.all.length = 0; }
+function histStack(uid) { if (!hist.per.has(uid)) hist.per.set(uid, { undo: [], redo: [] }); return hist.per.get(uid); }
 
 const cur = () => items.find((i) => i.uid === curUid) || null;
 const byUid = (u) => items.find((i) => i.uid === u) || null;
@@ -1019,7 +1023,8 @@ function pairSidecars(files, xmps) {
 const loader = { queue: Promise.resolve(), cancel: false };
 function addFiles(fileList, opts = {}) {
   const list = Array.from(fileList); // copy now: input/drop FileLists are emptied right after the event
-  loader.queue = loader.queue.then(() => addFilesNow(list, opts)).catch((e) => console.error(e));
+  const fresh = !opts.keepSession && !$('startView').hidden && items.length > 0; // new photos on the start screen = new session
+  loader.queue = loader.queue.then(async () => { if (fresh) await closeLoaded(true); return addFilesNow(list, opts); }).catch((e) => console.error(e));
   return loader.queue;
 }
 function loadUI(text, done, total) {
@@ -1132,15 +1137,30 @@ function showBusy(on) { $('busy').hidden = !on; }
 
 $('brand').addEventListener('click', () => { if (history.state && history.state.view === 'editor') history.back(); else goHome(); });
 $('brand').addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); goHome(); } });
+// Home keeps the photos loaded (until the tab is closed or another session is opened)
 async function goHome() {
   if (!items.length) return;
-  if (settings.sessions === 0 && !confirm('Session saving is off in Settings — close these photos without saving?')) { pushView('editor'); return; }
-  loader.cancel = true;
+  hideAlt();
   await saveSessionNow();
-  items = []; curUid = null; compareUid = null; sessionId = null;
-  previewLRU.length = 0; hist.undo = []; hist.redo = [];
-  $('strip').innerHTML = '';
   showStart();
+}
+// Close the loaded session (it stays saved) to make room for another one
+async function closeLoaded(insideQueue = false) {
+  if (!items.length) return;
+  if (!insideQueue) { loader.cancel = true; await loader.queue; }
+  await saveSessionNow();
+  items.forEach((i) => { if (i.fullBmp && i.fullBmp.close) i.fullBmp.close(); });
+  items = []; curUid = null; compareUid = null; sessionId = null;
+  previewLRU.length = 0; histReset();
+  $('strip').innerHTML = '';
+  broadcastHere();
+}
+function reopenLoaded() {
+  if (!items.length) return;
+  showEditor();
+  renderStrip();
+  items.forEach(updateThumb);
+  selectItem(curUid && cur() ? curUid : items[0].uid, true);
 }
 
 /* ---------- File picking & drag and drop ---------- */
@@ -1823,31 +1843,65 @@ function editOnce(fn) {
   if (JSON.stringify(before) !== JSON.stringify(it.edits)) pushHistory([{ uid: it.uid, before, after: clone(it.edits) }]);
   afterEditChange([it]);
 }
+function dropEntryFrom(list, e) { const i = list.indexOf(e); if (i >= 0) list.splice(i, 1); }
+function forgetEntry(e) {
+  for (const c of e.changes) { const st = hist.per.get(c.uid); if (st) { dropEntryFrom(st.undo, e); dropEntryFrom(st.redo, e); } }
+  dropEntryFrom(hist.all, e);
+}
 function pushHistory(changes) {
   for (const c of changes) { const it = byUid(c.uid); if (it && it.mark === 'needs') it.mark = null; }
-  hist.undo.push(changes);
-  while (hist.undo.length > settings.undo) hist.undo.shift();
-  hist.redo = [];
+  const entry = { changes };
+  for (const c of changes) {
+    const st = histStack(c.uid);
+    st.redo.slice().forEach((e) => forgetEntry(e)); // a new edit ends the redo path of this photo
+    st.undo.push(entry);
+    while (st.undo.length > settings.undo) {
+      const old = st.undo.shift();
+      if (!old.changes.some((x) => { const t = hist.per.get(x.uid); return t && (t.undo.includes(old) || t.redo.includes(old)); })) dropEntryFrom(hist.all, old);
+    }
+  }
+  hist.all.push(entry);
+  while (hist.all.length > settings.undoTotal) forgetEntry(hist.all[0]);
   updateHistoryButtons();
   updateStripMarks();
   scheduleSave();
 }
-function applyHistory(from, to, which) {
-  const changes = from.pop();
-  if (!changes) return;
+// Field-wise: only parts that still look like the other side are changed back, so newer
+// edits on other photos survive when a shared step is undone.
+function revertFields(ed, from, to) {
+  for (const key of ['filter', 'geo', 'meta', 'auto']) {
+    if (JSON.stringify(from[key]) !== JSON.stringify(to[key]) && JSON.stringify(ed[key]) === JSON.stringify(from[key])) ed[key] = clone(to[key]);
+  }
+  for (const t of TOOLS) {
+    if (from.adj[t.k] !== to.adj[t.k] && ed.adj[t.k] === from.adj[t.k]) ed.adj[t.k] = to.adj[t.k];
+  }
+}
+function applyHistory(dir) {
+  const st = histStack(curUid);
+  const e = dir === 'undo' ? st.undo[st.undo.length - 1] : st.redo[st.redo.length - 1];
+  if (!e) return;
   const touched = [];
-  for (const c of changes) { const it = byUid(c.uid); if (it) { it.edits = clone(c[which]); touched.push(it); } }
-  to.push(changes);
+  for (const c of e.changes) {
+    const it = byUid(c.uid); if (!it) continue;
+    const ed = Object.assign(defaultEdits(), it.edits);
+    if (dir === 'undo') revertFields(ed, c.after, c.before); else revertFields(ed, c.before, c.after);
+    it.edits = ed;
+    touched.push(it);
+    const s2 = histStack(c.uid);
+    if (dir === 'undo') { dropEntryFrom(s2.undo, e); s2.redo.push(e); } else { dropEntryFrom(s2.redo, e); s2.undo.push(e); }
+  }
+  if (touched.length > 1) toast(`${dir === 'undo' ? 'Undone' : 'Redone'} on ${touched.length} photos`, 1800);
   updateHistoryButtons();
   afterEditChange(touched);
   updateStripMarks();
   scheduleSave();
 }
-$('undoBtn').addEventListener('click', () => applyHistory(hist.undo, hist.redo, 'before'));
-$('redoBtn').addEventListener('click', () => applyHistory(hist.redo, hist.undo, 'after'));
+$('undoBtn').addEventListener('click', () => applyHistory('undo'));
+$('redoBtn').addEventListener('click', () => applyHistory('redo'));
 function updateHistoryButtons() {
-  $('undoBtn').disabled = !hist.undo.length;
-  $('redoBtn').disabled = !hist.redo.length;
+  const st = curUid ? hist.per.get(curUid) : null;
+  $('undoBtn').disabled = !st || !st.undo.length;
+  $('redoBtn').disabled = !st || !st.redo.length;
 }
 function afterEditChange(touched) {
   for (const it of touched) { it.cmpKey = null; if (it.uid !== curUid) updateThumb(it); }
@@ -1931,11 +1985,13 @@ $('removeBtn').addEventListener('click', async () => {
   if (compareUid === it.uid) compareUid = null;
   if (!items.length) {
     if (sessionId) DB.del('sessions', sessionId).catch(() => {});
-    items = []; curUid = null; sessionId = null; hist.undo = []; hist.redo = [];
+    items = []; curUid = null; sessionId = null; histReset();
     $('strip').innerHTML = '';
     showStart();
     return;
   }
+  const st = hist.per.get(it.uid);
+  if (st) { [...st.undo, ...st.redo].forEach((e) => { e.changes = e.changes.filter((c) => c.uid !== it.uid); if (!e.changes.length) dropEntryFrom(hist.all, e); }); hist.per.delete(it.uid); }
   curUid = null;
   renderStrip();
   items.forEach(updateThumb);
@@ -2842,7 +2898,7 @@ $('jpg75Btn').addEventListener('click', () => doExport('jpg', 75, $('jpg75Btn'))
 /* =========================================================
  * Sessions (IndexedDB)
  * ======================================================= */
-function newSession() { sessionId = 's_' + uidGen(); sessionCreated = Date.now(); hist.undo = []; hist.redo = []; }
+function newSession() { sessionId = 's_' + uidGen(); sessionCreated = Date.now(); histReset(); broadcastHere(); }
 let saveTimer = null;
 function scheduleSave() { clearTimeout(saveTimer); saveTimer = setTimeout(saveSessionNow, 800); }
 // save right away when the app goes to the background or is closed
@@ -2867,38 +2923,58 @@ async function pruneSessions() {
 }
 async function deleteSession(s) {
   const inUse = new Set(items.map((i) => i.uid));
-  for (const it of s.items) if (!inUse.has(it.uid) || s.id !== sessionId) await DB.del('files', it.uid).catch(() => {});
+  for (const it of s.items) if (!inUse.has(it.uid)) await DB.del('files', it.uid).catch(() => {});
   await DB.del('sessions', s.id);
 }
 async function refreshSessions() {
   const box = $('sessionsBox'), list = $('sessionsList');
   let all = [];
   try { all = (await DB.all('sessions')).sort((a, b) => b.updated - a.updated); } catch (e) { all = []; }
-  box.hidden = !all.length || settings.sessions <= 0;
+  const others = await askOtherTabs();
+  if (items.length && sessionId && !all.some((x) => x.id === sessionId)) {
+    // not saved (sessions off) but loaded here
+    all.unshift({ id: sessionId, updated: Date.now(), items: items.map((i) => ({ uid: i.uid })), thumb: null, live: true });
+  }
+  box.hidden = !all.length;
   $('sessionsCount').textContent = all.length ? `(${all.length})` : '';
   list.innerHTML = '';
+  if (items.length) box.open = true;
   for (const s of all) {
+    const here = items.length > 0 && s.id === sessionId;
+    const elsewhere = !here && others.has(s.id);
     const row = document.createElement('div');
     row.className = 'session-row';
     const img = document.createElement('img');
     if (s.thumb) { img.src = URL.createObjectURL(s.thumb); }
     const meta = document.createElement('div');
     meta.className = 'meta';
-    meta.innerHTML = `<b>${new Date(s.updated).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</b><span>${s.items.length} photo${s.items.length === 1 ? '' : 's'}</span>`;
+    const n = here ? items.length : s.items.length;
+    meta.innerHTML = `<b>${new Date(s.updated).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</b><span>${n} photo${n === 1 ? '' : 's'}</span>` +
+      (here ? '<em class="sess-tag here">Open in this tab</em>' : elsewhere ? '<em class="sess-tag other">Open in another tab</em>' : '');
+    if (here && !s.thumb && items[0]) img.src = smallRender(items[0]).toDataURL('image/jpeg', 0.7);
     const open = document.createElement('button');
-    open.className = 'btn small'; open.style.width = 'auto'; open.style.margin = '0'; open.textContent = 'Restore';
-    open.addEventListener('click', () => restoreSession(s.id));
+    open.className = 'btn small'; open.style.width = 'auto'; open.style.margin = '0'; open.textContent = here ? 'Open' : 'Restore';
+    open.addEventListener('click', () => {
+      if (here) { reopenLoaded(); return; }
+      if (elsewhere && !confirm('This session is open in another tab. If you edit it in both tabs, one may overwrite the other. Open it here anyway?')) return;
+      restoreSession(s.id);
+    });
+    row.classList.toggle('active', here);
     const del = document.createElement('button');
     del.className = 'icon'; del.title = 'Delete session'; del.innerHTML = '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>';
     del.addEventListener('click', async () => {
-      if (!confirm('Delete this saved session?')) return;
-      await deleteSession(s); refreshSessions();
+      if (!confirm(here ? 'Close and delete this session? The photos are removed from this tab.' : 'Delete this saved session?')) return;
+      if (here) { const id = sessionId; await closeLoaded(); await DB.del('sessions', id).catch(() => {}); }
+      if (!s.live) await deleteSession(s);
+      refreshSessions();
     });
     row.append(img, meta, open, del);
     list.appendChild(row);
   }
 }
 async function restoreSession(id) {
+  if (items.length && id === sessionId) { reopenLoaded(); return; }
+  await closeLoaded();
   const s = await DB.get('sessions', id);
   if (!s) { refreshSessions(); return; }
   const files = [], uids = [], edits = [], marks = [];
@@ -2909,8 +2985,36 @@ async function restoreSession(id) {
     uids.push(it.uid); edits.push(it.edits); marks.push(it.mark || null);
   }
   if (!files.length) { toast('The photos of this session are no longer available.'); await DB.del('sessions', id); refreshSessions(); return; }
-  sessionId = s.id; sessionCreated = s.created; hist.undo = []; hist.redo = [];
+  sessionId = s.id; sessionCreated = s.created; histReset(); broadcastHere();
   await addFiles(files, { keepSession: true, fromSession: true, uids, edits, marks, current: s.current });
+}
+
+/* Which sessions are open in other tabs? */
+const TAB_ID = uidGen();
+const bc = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('say-cheese') : null;
+const otherTabs = new Map(); // tab -> session id
+function broadcastHere() { if (bc) bc.postMessage({ type: 'here', tab: TAB_ID, session: items.length || sessionId ? sessionId : null }); }
+if (bc) {
+  bc.onmessage = (e) => {
+    const m = e.data || {};
+    if (m.type === 'who') broadcastHere();
+    else if (m.type === 'here') {
+      if (m.session) otherTabs.set(m.tab, m.session); else otherTabs.delete(m.tab);
+      if (!$('startView').hidden && !askOtherTabs.pending) refreshSessionsSoon();
+    } else if (m.type === 'bye') { otherTabs.delete(m.tab); if (!$('startView').hidden) refreshSessionsSoon(); }
+  };
+  window.addEventListener('pagehide', () => bc.postMessage({ type: 'bye', tab: TAB_ID }));
+}
+let rsTimer = null;
+function refreshSessionsSoon() { clearTimeout(rsTimer); rsTimer = setTimeout(refreshSessions, 150); }
+async function askOtherTabs() {
+  if (!bc) return new Set();
+  otherTabs.clear();
+  askOtherTabs.pending = true;
+  bc.postMessage({ type: 'who', tab: TAB_ID });
+  await new Promise((r) => setTimeout(r, 180));
+  askOtherTabs.pending = false;
+  return new Set(otherTabs.values());
 }
 
 /* =========================================================
@@ -2918,6 +3022,7 @@ async function restoreSession(id) {
  * ======================================================= */
 function openSettings() {
   $('setUndo').value = settings.undo;
+  $('setUndoTotal').value = settings.undoTotal;
   $('setPreview').value = String(settings.preview);
   $('setFormat').value = settings.format;
   $('setQuality').value = settings.quality;
@@ -2930,6 +3035,7 @@ function openSettings() {
 function applySettingsForm() {
   const prevPreview = settings.preview;
   settings.undo = clamp(parseInt($('setUndo').value, 10) || 30, 5, 200);
+  settings.undoTotal = clamp(parseInt($('setUndoTotal').value, 10) || 1000, 50, 20000);
   settings.preview = parseInt($('setPreview').value, 10) || 1600;
   settings.format = $('setFormat').value;
   settings.quality = clamp(parseInt($('setQuality').value, 10) || 92, 10, 100);
@@ -2939,7 +3045,8 @@ function applySettingsForm() {
   settings.sessions = clamp(parseInt($('setSessions').value, 10), 0, 10);
   if (isNaN(settings.sessions)) settings.sessions = 3;
   saveSettings();
-  while (hist.undo.length > settings.undo) hist.undo.shift();
+  for (const st of hist.per.values()) while (st.undo.length > settings.undo) st.undo.shift();
+  while (hist.all.length > settings.undoTotal) forgetEntry(hist.all[0]);
   updateHistoryButtons();
   qualityRuler.setRange(10, 100, settings.quality);
   syncExportUI(); updateNamePreview();
@@ -3045,6 +3152,20 @@ if (isDesktop) {
   fileInput.accept = 'image/*,.zip,application/zip,application/x-zip-compressed,.xmp';
   $('drop').querySelector('p').innerHTML = '<strong>Click to choose photos</strong><br>or drag photos, folders or ZIP files here';
 }
+
+/* Mouse wheel scrolls these rows sideways */
+function wheelSideways(el, skip) {
+  el.addEventListener('wheel', (e) => {
+    if (e.ctrlKey || (skip && skip())) return;
+    if (el.scrollWidth <= el.clientWidth + 1 || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+    const max = el.scrollWidth - el.clientWidth;
+    if ((e.deltaY < 0 && el.scrollLeft <= 0) || (e.deltaY > 0 && el.scrollLeft >= max - 1)) return; // at the end: let the page scroll
+    e.preventDefault();
+    el.scrollLeft += e.deltaY * (e.deltaMode === 1 ? 32 : 1);
+  }, { passive: false });
+}
+wheelSideways($('strip'), () => settings.stripMode === 'grid');
+['autoChips', 'filterGrid', 'adjChips', 'aspectChips'].forEach((id) => wheelSideways($(id)));
 
 /* Photo row: row / grid, tile size (Ctrl + wheel, pinch), resizable grid height */
 function applyStrip() {

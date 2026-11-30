@@ -1,5 +1,12 @@
 # Changelog
 
+### 0.7.0 — 2026-11-30 — Undo per photo, sessions stay loaded
+- Undo/redo per photo (default 30) plus a limit for all photos together (default 1000), both in Settings
+- Group actions (paste to several photos, auto to all, metadata for all) are undone/redone on all those photos at once; later edits on other photos are kept
+- Start screen keeps the loaded session: "Open in this tab" opens it instantly; sessions open in another tab are marked and ask before opening
+- Mouse wheel scrolls sideways in the photo row, Auto chips, adjustment chips, filters and aspect ratios
+- style.css included again (0.6.0 layout: wide two-column view, Row/Grid)
+
 ### 0.6.1 — 2026-11-30 — Fix updates not arriving
 - sw.js was empty in 0.5.0 and 0.6.0, so the old service worker kept serving cached files (old version, Photos/Files toggle still on desktop) — restored
 - Service worker now loads app files network-first (cache only offline), takes over immediately, and the app reloads once after an update (or shows a hint while photos are open)

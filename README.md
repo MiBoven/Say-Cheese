@@ -30,7 +30,8 @@ A privacy-friendly photo editor that runs entirely in your browser. Adjust light
 - **Filters**: Vivid, Punch, Warm, Golden, Cool, Matte, Vintage, Cinema, Mono, Noir, Sepia — each with a strength scale; previews show your photo with your adjustments
 - **Own filters**: "Save current look as filter" stores the current light/color/filter look (marked with ★, name pre-filled as `Cheese 01`, `Cheese 02`, …); they stay in this browser and can be deleted again
 - **Crop**: free or fixed aspect ratio (Original, 1:1, 4:3, 3:4, 16:9, 9:16), drag corners/edges/the whole box, straighten (±45°, auto-zooms so no empty corners), rotate 90°, flip horizontally/vertically
-- **Undo / Redo**: 30 steps by default (adjustable in Settings); Ctrl+Z / Ctrl+Y on desktop
+- **Undo / Redo per photo**: every photo has its own history (30 steps by default) plus a limit for all photos together (1000 by default, oldest steps go first) — both in Settings; Ctrl+Z / Ctrl+Y on desktop
+- **Group actions** (paste to several photos, auto to all, metadata for all) are one step: undoing it on any of these photos takes it back on all of them — later edits on the other photos stay
 
 ### Zoom
 - **Pinch** with two fingers or use the **mouse wheel** to zoom (1× – 8×), drag with one finger or the mouse to move around
@@ -73,6 +74,7 @@ At the top of the **Adjust** tab — the section can be folded (open by default,
 ### Photo row & comparing
 - **Row / Grid** switch above the photo row: Row scrolls sideways, Grid shows tiles you scroll down — its height can be dragged with the handle below it
 - **Tile size**: Ctrl + mouse wheel on the row (desktop) or pinch with two fingers
+- The **mouse wheel scrolls sideways** in the photo row (Row view), the Auto chips, the adjustment chips, the filters and the aspect ratios
 - **Tap** a photo in the row to edit it
 - **Double-tap** a photo to mark it for comparing (yellow, "VS") — holding the main photo then shows that photo instead of the original; double-tap again to unmark
 - **Press and hold the main photo** to see the original (or the VS photo)
@@ -111,6 +113,8 @@ Under the photo: camera, aperture, shutter speed, ISO, focal length, date, size 
 - Metadata (date, camera data, **GPS location**) is kept in JPG files; orientation is reset because the pixels are already upright, and the old embedded thumbnail is removed
 
 ### Sessions
+- Going back to the start screen **keeps the photos loaded** until the tab is closed or another session is opened — "Recent sessions" marks it as **Open in this tab** and opens it instantly. A session open in another tab is marked **Open in another tab** (opening it twice asks first, as both tabs could overwrite each other)
+- Adding new photos on the start screen starts a new session (the loaded one stays saved)
 - The last **3 sessions** (original photos + all edits + marks) are saved automatically — right after loading, during long loads, and whenever the app goes to the background or is closed in this browser and can be restored or deleted from "Recent sessions" on the start screen; the number is adjustable (0 = off)
 
 ### Wide layout
