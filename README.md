@@ -11,8 +11,7 @@ A privacy-friendly photo editor that runs entirely in your browser. Adjust light
 ### Loading photos
 - Tap to choose photos, or drag & drop any image files onto the page (also while editing)
 - **ZIP files** with photos can be loaded too (picker, drag & drop, share) — folders inside are flattened, other files skipped
-- **Desktop** (mouse): no Photos/Files toggle — the picker accepts photos, ZIPs and `.xmp` files directly; you can also **drag whole folders** (incl. subfolders) onto the page
-- **Photos / Files** toggle (phones): the photo picker is fast, but on Android it hides the real file name and strips GPS; the file browser keeps the name. The Files mode only accepts images and ZIPs (no `*/*`), so Android no longer offers audio recording / asks for the microphone
+- **Photos / Files** toggle: the photo picker is fast, but on Android it hides the real file name and strips GPS; the file browser keeps the name. The Files mode only accepts images and ZIPs (no `*/*`), so Android no longer offers audio recording / asks for the microphone
 - **Keeping GPS on Android:** a website cannot request `ACCESS_MEDIA_LOCATION` (that's a permission for installed Android apps). Use **Files** and browse via *Internal storage → DCIM → Camera* (not "Images"/"Recent"), turn off "Remove location data" when sharing from the Samsung gallery, or load the photos as a ZIP
 - Share photos (or a ZIP) from the Android gallery straight to the installed app (Web Share Target)
 - Supported: JPG, PNG, WebP, AVIF, GIF, BMP — and HEIC where the browser can decode it (Safari)
@@ -26,7 +25,6 @@ A privacy-friendly photo editor that runs entirely in your browser. Adjust light
 - The preview stays **sharp while dragging** (full preview resolution). On slow phones you can switch on "Fast preview while dragging" in Settings
 - **Load profile (.xmp)**: applies the values of a settings file to the current photo — a Say Cheese `.xmp` exactly, a Lightroom/Camera Raw preset approximately
 - Tools that are in use show a dot in their chip
-- **Filters put their values into the sliders** (like Auto): choosing "Warm" shows Temperature +25 and Vibrance +10 in the Adjust tab; the strength scale scales that part. Only what has no slider — black & white, sepia, colour toning of shadows/highlights and imported LUTs — stays as the filter's "look". Switching filters removes the old filter's part; **your own slider values always stay** (sliders = your values + filter + auto)
 - **Filters**: Vivid, Punch, Warm, Golden, Cool, Matte, Vintage, Cinema, Mono, Noir, Sepia — each with a strength scale; previews show your photo with your adjustments
 - **Own filters**: "Save current look as filter" stores the current light/color/filter look (marked with ★, name pre-filled as `Cheese 01`, `Cheese 02`, …); they stay in this browser and can be deleted again
 - **Crop**: free or fixed aspect ratio (Original, 1:1, 4:3, 3:4, 16:9, 9:16), drag corners/edges/the whole box, straighten (±45°, auto-zooms so no empty corners), rotate 90°, flip horizontally/vertically
@@ -60,7 +58,6 @@ At the top of the **Adjust** tab — the section can be folded (open by default,
 | City | punchy contrast and detail, neutral colours |
 | Document | bright white paper, high contrast, desaturated |
 
-- Tuned to be calmer since 0.6.0 (it tended to be too bright and too colourful): brightening is applied more cautiously, colour boosts are smaller
 - Good photos are left (almost) alone — small deviations aren't "corrected"
 - **Suggestion (✦)**: camera data (flash, ISO, shutter speed, time of day) and the analysis mark a fitting profile; tap the hint to apply it. Nothing is applied automatically
 - **Auto strength** (0–150 %) scales only the profile's part — your own slider tweaks stay
@@ -71,8 +68,6 @@ At the top of the **Adjust** tab — the section can be folded (open by default,
 - "Reset all adjustments" also removes the auto profile
 
 ### Photo row & comparing
-- **Row / Grid** switch above the photo row: Row scrolls sideways, Grid shows tiles you scroll down — its height can be dragged with the handle below it
-- **Tile size**: Ctrl + mouse wheel on the row (desktop) or pinch with two fingers
 - **Tap** a photo in the row to edit it
 - **Double-tap** a photo to mark it for comparing (yellow, "VS") — holding the main photo then shows that photo instead of the original; double-tap again to unmark
 - **Press and hold the main photo** to see the original (or the VS photo)
@@ -105,16 +100,13 @@ Under the photo: camera, aperture, shutter speed, ISO, focal length, date, size 
 - **Include settings files (.xmp)** (off by default): adds a `.xmp` file per photo with the same name (`IMG_001.jpg` + `IMG_001.xmp`). It contains the values twice — in Lightroom/Camera Raw form (`crs:` — exposure, contrast, highlights, shadows, temperature, tint, saturation, vibrance, sharpness, vignette, fade as tone curve, B&W/toning, crop when not rotated/flipped), readable by other tools **approximately**, and the exact Say Cheese edits
 - **Include originals** (off by default): adds the untouched originals in an `originals/` folder. Loading such a ZIP later restores the **originals with all edits and marks** — like a project you can continue or reset. Without originals, the settings are shown as info on the matching photo (an edited JPG can't be turned back into the original)
 - With either option ticked, the export is always a ZIP
-- **JPG75 is Enough** button: saves as JPG with 75 % quality in one tap (shown as a hint under the button and on mouse-over)
+- **JPG75 is Enough** button: saves as JPG with 75 % quality in one tap
 - Several photos are bundled into one ZIP: `PleasedCheese_YYYYMMDD-hhmmss.zip` (or separate files, see Settings)
 - File names: the original name is kept (with the new extension). Photos without a real name — e.g. the numeric names Android's photo picker hands out (`1000034567.jpg`) — become `PleasedCheese_YYYYMMDD-hhmmss`, using the capture time (or the current time if unknown). Duplicates get `_2`, `_3`, …
 - Metadata (date, camera data, **GPS location**) is kept in JPG files; orientation is reset because the pixels are already upright, and the old embedded thumbnail is removed
 
 ### Sessions
 - The last **3 sessions** (original photos + all edits + marks) are saved automatically — right after loading, during long loads, and whenever the app goes to the background or is closed in this browser and can be restored or deleted from "Recent sessions" on the start screen; the number is adjustable (0 = off)
-
-### Wide layout
-In fullscreen with a wide screen (e.g. 16:9) — or in any wide browser window from 1000 px — the editor uses two columns: **left** the photo with the info box below it, **right** from the top: photo row, toolbar (without the pin button, not needed there), tabs and Export.
 
 ### Back button
 - In the editor, **Back** returns to the start screen (the session is saved)

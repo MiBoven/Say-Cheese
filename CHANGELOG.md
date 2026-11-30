@@ -1,13 +1,5 @@
 # Changelog
 
-### 0.6.0 — 2026-11-30 — Wide layout, filters in sliders, folders
-- Filters now put their values into the sliders (like Auto); only B&W, sepia, toning and LUTs stay as the filter look; your own slider values are kept when switching filters or auto profiles
-- Auto profiles are calmer: less brightening, smaller colour boosts
-- Wide layout in fullscreen / wide windows: photo + info box left; photo row, toolbar, tabs and export right; no pin button there
-- Photo row: Row / Grid view, resizable grid height, tile size with Ctrl + wheel or pinch
-- Desktop: no Photos/Files toggle; folders can be dragged in (incl. subfolders)
-- Hint for the JPG75 button (75 % quality, JPG)
-
 ### 0.5.0 — 2026-11-29 — Settings files, LUTs, presets
 - Preview stays sharp while dragging a scale (optional fast mode in Settings)
 - Auto section can be folded (open by default, remembered)
