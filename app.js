@@ -3,7 +3,7 @@
  */
 'use strict';
 
-const APP_VERSION = '0.5.0';
+const APP_VERSION = '0.6.0';
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const clone = (o) => JSON.parse(JSON.stringify(o));
@@ -14,7 +14,8 @@ const pad = (n, l = 2) => String(n).padStart(l, '0');
  * ======================================================= */
 const DEFAULT_SETTINGS = {
   undo: 30, preview: 1600, format: 'jpg', quality: 92,
-  keepMeta: true, zip: true, sessions: 3, pinned: false, fastDrag: false, cropOrig: false
+  keepMeta: true, zip: true, sessions: 3, pinned: false, fastDrag: false, cropOrig: false,
+  stripMode: 'row', tile: 64, stripH: 220
 };
 let settings = Object.assign({}, DEFAULT_SETTINGS);
 try { Object.assign(settings, JSON.parse(localStorage.getItem('cheese-settings') || '{}')); } catch (e) { /* ignore */ }
@@ -507,7 +508,7 @@ const FILTERS = [
 
 const defaultEdits = () => ({
   adj: Object.fromEntries(TOOLS.map((t) => [t.k, 0])),
-  filter: { id: 'none', strength: 100 },
+  filter: { id: 'none', strength: 100, inAdj: true },
   geo: { rot: 0, flipH: false, flipV: false, angle: 0, crop: null, aspect: 'free' },
   meta: {},
   auto: null // { id, strength, vals, offs } — what the auto profile added to adj
@@ -526,7 +527,8 @@ function effectiveParams(edits) {
   const f = findFilter(edits.filter.id).p;
   const s = edits.filter.strength / 100;
   const p = {};
-  for (const t of TOOLS) p[t.k] = clamp(edits.adj[t.k] + (f[t.k] || 0) * s, t.min, t.max);
+  const inAdj = !!edits.filter.inAdj; // since 0.6.0 the slider part of a filter is put into the sliders
+  for (const t of TOOLS) p[t.k] = clamp(edits.adj[t.k] + (inAdj ? 0 : (f[t.k] || 0) * s), t.min, t.max);
   p.mono = clamp((f.mono || 0) * s, 0, 100);
   p.sepia = clamp((f.sepia || 0) * s, 0, 100);
   p.splitSh = f.splitSh ? [f.splitSh[0], f.splitSh[1] * s] : null;
@@ -929,6 +931,7 @@ Ruler.all = [];
  * ======================================================= */
 let items = [];          // { uid, file, name, type, lastModified, seg, info, w, h, small, preview, edits, thumbEl }
 let curUid = null;
+let wideOn = null; // wide two-column layout active
 let compareUid = null;
 let sessionId = null, sessionCreated = 0;
 let tab = 'adjust';
@@ -1122,6 +1125,7 @@ function showEditor() {
   if ($('editorView').hidden) pushView('editor');
   $('startView').hidden = true;
   $('editorView').hidden = false;
+  if (wideOn) setTimeout(applyLayout, 0);
   requestAnimationFrame(() => Ruler.redrawAll());
 }
 function showBusy(on) { $('busy').hidden = !on; }
@@ -1170,8 +1174,32 @@ window.addEventListener('dragleave', () => {
 window.addEventListener('drop', (e) => {
   e.preventDefault(); dragDepth = 0;
   document.body.classList.remove('dragging'); $('drop').classList.remove('drag');
-  if (e.dataTransfer && e.dataTransfer.files.length) addFiles(e.dataTransfer.files);
+  const dt = e.dataTransfer;
+  if (!dt) return;
+  // folders (desktop): walk them recursively; plain files otherwise
+  const entries = Array.from(dt.items || []).map((it) => (it.webkitGetAsEntry ? it.webkitGetAsEntry() : null)).filter(Boolean);
+  if (entries.some((en) => en.isDirectory)) {
+    const files = [];
+    loadUI('Reading folder…', 0, 0);
+    collectEntries(entries, files).then(() => { loadUI(null); if (files.length) addFiles(files); else toast('No photos found in this folder.'); });
+  } else if (dt.files.length) addFiles(dt.files);
 });
+async function collectEntries(entries, out, depth = 0) {
+  for (const en of entries) {
+    if (en.isFile) {
+      if (/\.(jpe?g|png|webp|avif|gif|bmp|heic|heif|tiff?|zip|xmp)$/i.test(en.name)) {
+        try { const f = await new Promise((res, rej) => en.file(res, rej)); f._path = en.fullPath.replace(/^\//, ''); out.push(f); } catch (e) { /* skip */ }
+      }
+    } else if (en.isDirectory && depth < 12) {
+      const reader = en.createReader();
+      let batch;
+      do {
+        batch = await new Promise((res) => reader.readEntries(res, () => res([])));
+        await collectEntries(batch, out, depth + 1);
+      } while (batch.length);
+    }
+  }
+}
 
 /* =========================================================
  * Rendering
@@ -1853,16 +1881,19 @@ $('pasteApply').addEventListener('click', () => {
   const changes = [];
   for (const it of targets.filter(Boolean)) {
     const before = clone(it.edits);
-    if (clipboard.auto && $('pasteAuto').checked && findAuto(clipboard.auto.id)) {
-      // the profile is re-analysed for this photo; with "Light & color" your own tweaks come along
-      if (parts.adj) { const tmp = clone(clipboard); removeAuto(tmp); it.edits.adj = tmp.adj; it.edits.auto = null; }
-      else removeAuto(it.edits);
-      applyAuto(it, it.edits, clipboard.auto.id, clipboard.auto.strength);
+    const clip = Object.assign(defaultEdits(), clone(clipboard));
+    const ed = it.edits;
+    // own values from the source (Light & color) or kept from this photo
+    const u = parts.adj ? userAdj(clip) : userAdj(ed);
+    if (parts.filter) ed.filter = Object.assign(clone(clip.filter), { inAdj: true });
+    else if (!ed.filter.inAdj) { /* legacy */ ed.filter = Object.assign({}, ed.filter, { inAdj: true }); }
+    if (clip.auto && $('pasteAuto').checked && findAuto(clip.auto.id)) {
+      ed.auto = null; compose(ed, u);
+      applyAuto(it, ed, clip.auto.id, clip.auto.strength); // re-analysed for this photo
     } else if (parts.adj) {
-      it.edits.adj = clone(clipboard.adj);
-      it.edits.auto = clipboard.auto ? clone(clipboard.auto) : null;
-    }
-    if (parts.filter) it.edits.filter = clone(clipboard.filter);
+      ed.auto = clip.auto ? clone(clip.auto) : null;
+      compose(ed, u);
+    } else compose(ed, u);
     if (parts.geo) it.edits.geo = clone(clipboard.geo);
     if (JSON.stringify(before) !== JSON.stringify(it.edits)) changes.push({ uid: it.uid, before, after: clone(it.edits) });
   }
@@ -1884,7 +1915,7 @@ $('cropOrigBtn').addEventListener('click', (e) => {
   toast(settings.cropOrig ? 'Original is shown rotated & cropped like your edit' : 'Original is shown uncropped', 1800);
 });
 function applyPin() {
-  $('stageWrap').classList.toggle('pinned', !!settings.pinned);
+  $('stageWrap').classList.toggle('pinned', !!settings.pinned && !wideOn);
   $('pinBtn').classList.toggle('active', !!settings.pinned);
   setTimeout(layoutCrop, 50);
 }
@@ -1988,7 +2019,7 @@ function syncAdjust() {
   updateChipDots();
 }
 $('adjLabel').addEventListener('click', () => adjRuler.reset());
-$('resetAdjBtn').addEventListener('click', () => editOnce((ed) => { ed.adj = defaultEdits().adj; ed.auto = null; }));
+$('resetAdjBtn').addEventListener('click', () => editOnce((ed) => { ed.auto = null; compose(ed, {}); }));
 
 /* =========================================================
  * Auto profiles — analyse each photo, then set the sliders
@@ -1997,19 +2028,19 @@ $('resetAdjBtn').addEventListener('click', () => editOnce((ed) => { ed.adj = def
 // spread: target tonal range · sat: target colourfulness · sh: max shadow lift
 // hl: highlight recovery factor · sharp/vig: base sharpening/vignette · skin: protect skin tones
 const AUTO_PROFILES = [
-  { id: 'auto', name: 'Auto', mid: 0.46, wb: 0.85, warm: 0, spread: 0.78, sat: 0.26, sh: 35, hl: 1, sharp: 15 },
-  { id: 'sunny', name: 'Sunny', mid: 0.47, wb: 0.5, warm: 4, spread: 0.82, sat: 0.30, sh: 30, hl: 1.2, sharp: 15 },
-  { id: 'cloudy', name: 'Cloudy', mid: 0.48, wb: 0.5, warm: 14, spread: 0.80, sat: 0.31, sh: 25, hl: 0.8, sharp: 15 },
-  { id: 'indoor', name: 'Indoor', mid: 0.46, wb: 0.85, warm: 4, spread: 0.74, sat: 0.25, sh: 35, hl: 1, sharp: 10 },
-  { id: 'lamp', name: 'Indoor + Lamp', mid: 0.45, wb: 0.6, warm: 8, spread: 0.74, sat: 0.24, sh: 30, hl: 1, sharp: 10 },
-  { id: 'food', name: 'Food', mid: 0.50, wb: 0.7, warm: 10, spread: 0.80, sat: 0.36, sh: 30, hl: 1, sharp: 20, vig: 10 },
-  { id: 'portrait', name: 'Portrait', mid: 0.50, wb: 0.75, warm: 6, spread: 0.70, sat: 0.24, sh: 30, hl: 1, sharp: 8, vig: 10, skin: 1 },
-  { id: 'night', name: 'Night', mid: 0.32, wb: 0.4, warm: 0, spread: 0.80, sat: 0.26, sh: 15, hl: 1.4, sharp: 4, maxExp: 45 },
-  { id: 'backlight', name: 'Backlight', mid: 0.48, wb: 0.6, warm: 0, spread: 0.70, sat: 0.27, sh: 70, hl: 1.5, sharp: 12 },
-  { id: 'sunset', name: 'Sunset', mid: 0.40, wb: 0, warm: 12, spread: 0.82, sat: 0.38, sh: 15, hl: 1.3, sharp: 12 },
-  { id: 'nature', name: 'Nature', mid: 0.46, wb: 0.5, warm: 4, spread: 0.80, sat: 0.32, sh: 30, hl: 1, sharp: 18 },
-  { id: 'snow', name: 'Snow & Beach', mid: 0.62, wb: 0.85, warm: 0, spread: 0.78, sat: 0.27, sh: 20, hl: 1.2, sharp: 12 },
-  { id: 'city', name: 'City', mid: 0.45, wb: 0.6, warm: 0, spread: 0.84, sat: 0.24, sh: 30, hl: 1.1, sharp: 22 },
+  { id: 'auto', name: 'Auto', mid: 0.42, wb: 0.85, warm: 0, spread: 0.78, sat: 0.22, sh: 30, hl: 1, sharp: 12 },
+  { id: 'sunny', name: 'Sunny', mid: 0.44, wb: 0.5, warm: 3, spread: 0.80, sat: 0.25, sh: 25, hl: 1.2, sharp: 12 },
+  { id: 'cloudy', name: 'Cloudy', mid: 0.44, wb: 0.5, warm: 10, spread: 0.78, sat: 0.25, sh: 22, hl: 0.8, sharp: 12 },
+  { id: 'indoor', name: 'Indoor', mid: 0.42, wb: 0.85, warm: 3, spread: 0.74, sat: 0.21, sh: 30, hl: 1, sharp: 8 },
+  { id: 'lamp', name: 'Indoor + Lamp', mid: 0.41, wb: 0.6, warm: 6, spread: 0.74, sat: 0.20, sh: 25, hl: 1, sharp: 8 },
+  { id: 'food', name: 'Food', mid: 0.46, wb: 0.7, warm: 8, spread: 0.78, sat: 0.28, sh: 25, hl: 1, sharp: 15, vig: 8 },
+  { id: 'portrait', name: 'Portrait', mid: 0.45, wb: 0.75, warm: 5, spread: 0.70, sat: 0.20, sh: 25, hl: 1, sharp: 6, vig: 8, skin: 1 },
+  { id: 'night', name: 'Night', mid: 0.30, wb: 0.4, warm: 0, spread: 0.80, sat: 0.20, sh: 15, hl: 1.4, sharp: 4, maxExp: 35 },
+  { id: 'backlight', name: 'Backlight', mid: 0.44, wb: 0.6, warm: 0, spread: 0.70, sat: 0.22, sh: 60, hl: 1.5, sharp: 10 },
+  { id: 'sunset', name: 'Sunset', mid: 0.38, wb: 0, warm: 10, spread: 0.82, sat: 0.30, sh: 12, hl: 1.3, sharp: 10 },
+  { id: 'nature', name: 'Nature', mid: 0.43, wb: 0.5, warm: 3, spread: 0.80, sat: 0.26, sh: 25, hl: 1, sharp: 15 },
+  { id: 'snow', name: 'Snow & Beach', mid: 0.58, wb: 0.85, warm: 0, spread: 0.78, sat: 0.22, sh: 18, hl: 1.2, sharp: 10 },
+  { id: 'city', name: 'City', mid: 0.41, wb: 0.6, warm: 0, spread: 0.82, sat: 0.20, sh: 25, hl: 1.1, sharp: 18 },
   { id: 'document', name: 'Document', mid: 0.62, wb: 1, warm: 0, spread: 0.92, sat: 0.18, sh: 40, hl: 0.6, sharp: 30 }
 ];
 const AUTO_KEYS = ['exposure', 'contrast', 'highlights', 'shadows', 'saturation', 'vibrance', 'temperature', 'tint', 'sharpness', 'vignette'];
@@ -2091,7 +2122,9 @@ function computeAuto(pr, st, info) {
   const m = (pr.mid * (1 - Lref)) / (Lref * (1 - pr.mid));
   // small deviations are left alone (a good photo should stay as it is)
   const calm = (diff, zone) => Math.min(1, Math.max(0, (Math.abs(diff) - zone * 0.4) / zone));
-  const exposure = clamp((Math.log2(m) / 1.5) * 100 * 0.85 * calm(Lref - pr.mid, 0.12), -60, pr.maxExp || 70);
+  // brightening is applied more cautiously than darkening (auto tended to be too bright)
+  const raw = (Math.log2(m) / 1.5) * 100 * calm(Lref - pr.mid, 0.14);
+  const exposure = clamp(raw * (raw > 0 ? 0.6 : 0.8), -60, pr.maxExp || 45);
   // highlights & shadows
   const p99 = curve(st.p99, exposure), p5 = curve(st.p5, exposure), p95 = curve(st.p95, exposure);
   let highlights = 0;
@@ -2105,7 +2138,7 @@ function computeAuto(pr, st, info) {
   // colourfulness
   const deficit = pr.sat - st.sat;
   const cs = calm(deficit, 0.06);
-  let vibrance = clamp(deficit * 220 * cs, -25, 45), saturation = clamp(deficit * 60 * cs, -10, 15);
+  let vibrance = clamp(deficit * 120 * cs, -25, 25), saturation = clamp(deficit * 30 * cs, -10, 6);
   if (st.skin > 0.08 || pr.skin) { vibrance *= 0.6; saturation = Math.min(saturation, 5); }
   // sharpening depends on noise (ISO)
   const iso = (info && info.iso) || 0;
@@ -2142,25 +2175,54 @@ function autoContribution(item, id) {
   if (!base) return null;
   return { vals: computeAuto(base, analyze(item), metaOf(item)), offs: p.offs ? clone(p.offs) : {}, strength: p.base ? p.strength : 100 };
 }
+// Sliders = your own values + filter part + auto part. These helpers keep the parts apart.
+function filterPart(ed) {
+  const out = {};
+  if (!ed.filter || !ed.filter.inAdj) return out;
+  const f = findFilter(ed.filter.id).p, s = ed.filter.strength / 100;
+  for (const t of TOOLS) if (f[t.k]) out[t.k] = Math.round(f[t.k] * s); // whole numbers: your own values never drift
+  return out;
+}
+function autoPart(ed) {
+  const out = {}, a = ed.auto;
+  if (!a) return out;
+  for (const k of AUTO_KEYS) out[k] = Math.round((a.vals[k] || 0) * a.strength / 100) + (a.offs[k] || 0);
+  return out;
+}
+function userAdj(ed) {
+  const fp = filterPart(ed), ap = autoPart(ed), u = {};
+  for (const t of TOOLS) u[t.k] = ed.adj[t.k] - (fp[t.k] || 0) - (ap[t.k] || 0);
+  return u;
+}
+function compose(ed, user) {
+  const fp = filterPart(ed), ap = autoPart(ed);
+  for (const t of TOOLS) ed.adj[t.k] = clamp(Math.round((user[t.k] || 0) + (fp[t.k] || 0) + (ap[t.k] || 0)), t.min, t.max);
+}
 function removeAuto(ed) {
-  const a = ed.auto;
-  if (!a) return;
-  for (const k of AUTO_KEYS) ed.adj[k] -= (a.vals[k] || 0) * a.strength / 100 + (a.offs[k] || 0);
-  for (const k of AUTO_KEYS) ed.adj[k] = clamp(Math.round(ed.adj[k]), RANGE[k][0], RANGE[k][1]);
-  ed.auto = null;
+  if (!ed.auto) return;
+  const u = userAdj(ed); ed.auto = null; compose(ed, u);
 }
 function applyAuto(item, ed, id, strength) {
-  removeAuto(ed);
+  const u = userAdj(ed);
+  ed.auto = null;
   const c = autoContribution(item, id);
-  if (!c) return;
-  const s = strength != null ? strength : c.strength;
-  for (const k of AUTO_KEYS) ed.adj[k] = clamp(Math.round(ed.adj[k] + c.vals[k] * s / 100 + (c.offs[k] || 0)), RANGE[k][0], RANGE[k][1]);
-  ed.auto = { id, strength: s, vals: c.vals, offs: c.offs };
+  if (c) ed.auto = { id, strength: strength != null ? strength : c.strength, vals: c.vals, offs: c.offs };
+  compose(ed, u);
 }
 function setAutoStrength(ed, s) {
-  const a = ed.auto; if (!a) return;
-  for (const k of AUTO_KEYS) ed.adj[k] = clamp(Math.round(ed.adj[k] + (a.vals[k] || 0) * (s - a.strength) / 100), RANGE[k][0], RANGE[k][1]);
-  a.strength = s;
+  if (!ed.auto) return;
+  const u = userAdj(ed); ed.auto.strength = s; compose(ed, u);
+}
+function setFilter(ed, id, strength = 100) {
+  const u = userAdj(ed);
+  ed.filter = { id, strength, inAdj: true };
+  compose(ed, u);
+}
+function setFilterStrength(ed, s) {
+  const u = userAdj(ed);
+  ed.filter = Object.assign({}, ed.filter, { strength: s });
+  if (!ed.filter.inAdj) { ed.filter.inAdj = true; } // legacy edits: move the slider part into the sliders now
+  compose(ed, u);
 }
 
 function buildAutoChips() {
@@ -2248,17 +2310,17 @@ function saveOwnAuto(name) {
   const it = cur(); if (!it || !it.edits.auto) return;
   const a = it.edits.auto, p = findAuto(a.id);
   const base = p && p.base ? p.base : a.id;
-  // your corrections = everything in the sliders that the profile's analysis didn't add
-  const offs = {};
+  // your corrections = your own slider values (+ corrections already in the profile); the filter isn't included
+  const offs = {}, u = userAdj(it.edits);
   for (const k of AUTO_KEYS) {
-    const v = Math.round(it.edits.adj[k] - (a.vals[k] || 0) * a.strength / 100);
+    const v = Math.round((u[k] || 0) + (a.offs[k] || 0));
     if (v) offs[k] = v;
   }
   const np = { id: 'ua_' + uidGen(), name, base, strength: a.strength, offs };
   ownAutos.push(np);
   saveOwnAutos();
   buildAutoChips();
-  editOnce((ed) => { ed.auto = { id: np.id, strength: a.strength, vals: a.vals, offs: clone(offs) }; });
+  editOnce((ed) => { ed.auto = { id: np.id, strength: a.strength, vals: a.vals, offs: clone(offs) }; compose(ed, {}); });
   toast(`Auto profile "${name}" saved`);
 }
 
@@ -2268,7 +2330,7 @@ function saveOwnAuto(name) {
 const strengthRuler = new Ruler($('strengthRuler'), {
   min: 0, max: 100, def: 100,
   onStart: beginEdit,
-  onChange: (v) => { const it = cur(); if (!it) return; it.edits.filter.strength = v; $('strengthValue').textContent = v; requestRender(); },
+  onChange: (v) => { const it = cur(); if (!it) return; setFilterStrength(it.edits, v); $('strengthValue').textContent = v; syncAdjust(); requestRender(); },
   onEnd: endEdit
 });
 $('strengthLabel').addEventListener('click', () => strengthRuler.reset());
@@ -2291,7 +2353,7 @@ function buildFilterGrid() {
 $('filterGrid').addEventListener('click', (e) => {
   const b = e.target.closest('.fcard'); if (!b) return;
   const id = b.dataset.id;
-  editOnce((ed) => { if (ed.filter.id !== id) ed.filter = { id, strength: 100 }; });
+  editOnce((ed) => { if (ed.filter.id !== id) setFilter(ed, id, 100); });
 });
 let filterThumbTimer = null;
 function updateFilterThumbs() {
@@ -2310,7 +2372,8 @@ function updateFilterThumbs() {
       const c = b.querySelector('canvas');
       const ctx = c.getContext('2d');
       const out = ctx.createImageData(S, S);
-      const ed = { adj: it.edits.adj, filter: { id: b.dataset.id, strength: 100 }, geo: it.edits.geo };
+      const ed = clone(it.edits);
+      setFilter(ed, b.dataset.id, 100);
       processPixels(src.data, out.data, S, S, effectiveParams(ed), 0.4);
       ctx.putImageData(out, 0, 0);
     });
@@ -2355,7 +2418,7 @@ function saveOwnFilter(name) {
   saveOwnFilters();
   buildFilterGrid();
   // switch the photo to the new filter, with adjustments folded into it
-  editOnce((ed) => { ed.adj = defaultEdits().adj; ed.auto = null; ed.filter = { id: f.id, strength: 100 }; });
+  editOnce((ed) => { ed.auto = null; ed.filter = { id: 'none', strength: 100, inAdj: true }; compose(ed, {}); setFilter(ed, f.id, 100); });
   updateFilterThumbs();
   toast(`Filter "${name}" saved`);
 }
@@ -2366,7 +2429,9 @@ $('deleteFilterBtn').addEventListener('click', () => {
   ownFilters = ownFilters.filter((x) => x.id !== f.id);
   saveOwnFilters();
   buildFilterGrid();
-  items.forEach((x) => { if (x.edits.filter.id === f.id) x.edits.filter = { id: 'none', strength: 100 }; });
+  ownFilters.push(f); // keep it findable while its slider part is taken out of the photos
+  items.forEach((x) => { if (x.edits.filter.id === f.id) setFilter(x.edits, 'none', 100); });
+  ownFilters = ownFilters.filter((x) => x.id !== f.id);
   afterEditChange(items);
 });
 
@@ -2384,13 +2449,17 @@ $('xmpInput').addEventListener('change', async () => {
   editOnce((ed) => {
     if (px.edits) {
       const src = Object.assign(defaultEdits(), px.edits);
-      ed.adj = clone(src.adj);
-      if (findFilter(src.filter.id).id === src.filter.id) ed.filter = clone(src.filter);
+      const known = findFilter(src.filter.id).id === src.filter.id;
+      const u = userAdj(Object.assign(clone(src), { auto: null, filter: known ? src.filter : { id: 'none', strength: 100 } }));
+      const ap = autoPart(src); for (const k in ap) u[k] = (u[k] || 0) + ap[k]; // auto values become plain values here
       ed.auto = null;
+      if (known) { ed.filter = { id: src.filter.id, strength: src.filter.strength, inAdj: true }; }
+      compose(ed, u);
     } else {
-      ed.adj = defaultEdits().adj;
-      for (const t of TOOLS) if (recipe[t.k]) ed.adj[t.k] = recipe[t.k];
+      const u = {};
+      for (const t of TOOLS) if (recipe[t.k]) u[t.k] = recipe[t.k];
       ed.auto = null;
+      compose(ed, u);
     }
   });
   const extra = recipe && (recipe.mono || recipe.splitSh || recipe.splitHi);
@@ -2959,7 +3028,83 @@ syncExportUI();
 applyPin();
 applyCropOrig();
 updateHistoryButtons();
+/* Desktop: no Photos/Files toggle — the picker accepts everything */
+const isDesktop = window.matchMedia && matchMedia('(hover: hover) and (pointer: fine)').matches;
+if (isDesktop) {
+  $('sourceToggle').hidden = true; $('sourceHint').hidden = true;
+  fileInput.accept = 'image/*,.zip,application/zip,application/x-zip-compressed,.xmp';
+  $('drop').querySelector('p').innerHTML = '<strong>Click to choose photos</strong><br>or drag photos, folders or ZIP files here';
+}
+
+/* Photo row: row / grid, tile size (Ctrl + wheel, pinch), resizable grid height */
+function applyStrip() {
+  const strip = $('strip'), wrap = $('stripWrap');
+  strip.classList.toggle('grid', settings.stripMode === 'grid');
+  wrap.classList.toggle('grid-mode', settings.stripMode === 'grid');
+  strip.style.setProperty('--tile', settings.tile + 'px');
+  strip.style.setProperty('--strip-h', settings.stripH + 'px');
+  $('stripMode').querySelectorAll('button').forEach((b) => b.classList.toggle('active', b.dataset.mode === settings.stripMode));
+}
+$('stripMode').addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  settings.stripMode = b.dataset.mode; saveSettings(); applyStrip();
+  const t = cur() && cur().thumbEl; if (t) t.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+});
+function setTile(px) { settings.tile = Math.round(clamp(px, 40, 180)); applyStrip(); clearTimeout(setTile.t); setTile.t = setTimeout(saveSettings, 300); }
+$('strip').addEventListener('wheel', (e) => {
+  if (!e.ctrlKey) return;
+  e.preventDefault();
+  setTile(settings.tile * Math.exp(-e.deltaY * 0.002));
+}, { passive: false });
+(function stripPinch() {
+  const pts = new Map(); let d0 = 0, t0 = 0;
+  const el = $('strip');
+  el.addEventListener('pointerdown', (e) => { if (e.pointerType !== 'touch') return; pts.set(e.pointerId, e); if (pts.size === 2) { const [a, b] = [...pts.values()]; d0 = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY); t0 = settings.tile; if (longPress) { clearTimeout(longPress.timer); longPress = null; } } });
+  el.addEventListener('pointermove', (e) => {
+    if (!pts.has(e.pointerId)) return; pts.set(e.pointerId, e);
+    if (pts.size === 2 && d0) { const [a, b] = [...pts.values()]; setTile(t0 * Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) / d0); }
+  });
+  const end = (e) => { pts.delete(e.pointerId); if (pts.size < 2) d0 = 0; };
+  el.addEventListener('pointerup', end); el.addEventListener('pointercancel', end);
+})();
+(function stripResize() {
+  const h = $('stripHandle'); let y0 = 0, h0 = 0, on = false;
+  h.addEventListener('pointerdown', (e) => { on = true; y0 = e.clientY; h0 = $('strip').getBoundingClientRect().height; h.setPointerCapture(e.pointerId); });
+  h.addEventListener('pointermove', (e) => { if (!on) return; settings.stripH = Math.round(clamp(h0 + e.clientY - y0, 80, 900)); applyStrip(); });
+  const end = () => { if (on) { on = false; saveSettings(); } };
+  h.addEventListener('pointerup', end); h.addEventListener('pointercancel', end);
+})();
+
+/* Wide layout: photo + info left, everything else right (fullscreen or a wide window) */
+const EDITOR_ORDER = [...$('editorView').children].filter((el) => !el.classList.contains('col-left') && !el.classList.contains('col-right'));
+function applyLayout() {
+  const w = innerWidth, h = innerHeight;
+  const wide = (!!document.fullscreenElement || w >= 1000) && w / h >= 1.25 && w >= 640;
+  if (wide !== wideOn) {
+    wideOn = wide;
+    document.body.classList.toggle('wide', wide);
+    const ev = $('editorView'), L = $('colLeft'), R = $('colRight');
+    if (wide) {
+      L.append($('stage'), $('infoBox'));
+      R.append($('stripWrap'), $('toolbar'), $('tabs'), $('panel-adjust'), $('panel-filters'), $('panel-crop'), $('exportToggle'), $('panel-export'));
+    } else {
+      $('stageWrap').append($('stage'), $('toolbar'));
+      EDITOR_ORDER.forEach((el) => ev.appendChild(el));
+    }
+    applyPin();
+  }
+  if (wide) {
+    const ev = $('editorView');
+    if (!ev.hidden) ev.style.height = Math.max(300, innerHeight - ev.getBoundingClientRect().top - 10) + 'px';
+  } else $('editorView').style.height = '';
+  requestAnimationFrame(() => { Ruler.redrawAll(); if (zoom.z > 1) applyZoom(); layoutCrop(); });
+}
+window.addEventListener('resize', applyLayout);
+document.addEventListener('fullscreenchange', () => setTimeout(applyLayout, 60));
+
 const sharedLaunch = new URLSearchParams(location.search).has('share');
 initHistory();
+applyStrip();
+applyLayout();
 showStart();
 if (sharedLaunch) pickUpShared();

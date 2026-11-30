@@ -70,6 +70,8 @@
 
 <!-- ============ Editor view ============ -->
 <section id="editorView" hidden>
+  <div class="col-left" id="colLeft"></div>
+  <div class="col-right" id="colRight"></div>
   <div class="stage-wrap" id="stageWrap">
     <div class="stage" id="stage">
       <canvas id="view"></canvas>
@@ -89,7 +91,7 @@
       <div class="busy" id="busy" hidden><span></span></div>
     </div>
 
-    <div class="toolbar">
+    <div class="toolbar" id="toolbar">
       <button class="icon" id="undoBtn" title="Undo"><svg viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg></button>
       <button class="icon" id="redoBtn" title="Redo"><svg viewBox="0 0 24 24"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg></button>
       <span class="sep"></span>
@@ -106,7 +108,15 @@
   <div class="info-box" id="infoBox" title="Double-tap to view and edit all metadata"></div>
 
   <div class="strip-wrap" id="stripWrap">
+    <div class="strip-head">
+      <div class="seg-mini" id="stripMode">
+        <button type="button" data-mode="row" class="active" title="One row, scroll sideways">Row</button>
+        <button type="button" data-mode="grid" title="Tiles, scroll down">Grid</button>
+      </div>
+      <span class="strip-size-hint">Tile size: Ctrl + wheel / pinch</span>
+    </div>
     <div class="strip" id="strip"></div>
+    <div class="strip-handle" id="stripHandle" title="Drag to resize"></div>
     <p class="strip-hint" id="stripHint">Tap to edit · double-tap to compare (VS) · long press to mark</p>
   </div>
 
@@ -225,12 +235,13 @@
     <label class="check"><input type="checkbox" id="expOrig"> Include originals (to restore / continue later)</label>
     <div class="preview-name" id="namePreview"></div>
     <button class="btn" id="exportBtn">Save</button>
-    <button class="btn jpg75" id="jpg75Btn">JPG75 is Enough</button>
+    <button class="btn jpg75" id="jpg75Btn" title="Saves as JPG with 75 % quality — small files, still good to look at">JPG75 is Enough</button>
+    <p class="hint-center small jpg75-hint">Saves as JPG with 75 % quality</p>
     <p class="hint-center small" id="exportHint"></p>
   </div>
 </section>
 
-<footer>Say Cheese · <span class="ver">v0.5.0</span></footer>
+<footer>Say Cheese · <span class="ver">v0.6.0</span></footer>
 
 <!-- ============ Modals ============ -->
 <div class="modal-bg" id="pasteModal" hidden>
@@ -297,7 +308,7 @@
   <div class="modal about">
     <img src="/icons/logo-512.png" alt="" class="about-logo">
     <h2>Say Cheese</h2>
-    <p class="modal-sub">For someone you like to please · <span class="ver">v0.5.0</span></p>
+    <p class="modal-sub">For someone you like to please · <span class="ver">v0.6.0</span></p>
     <p>Edit photos right in your browser: light, color, filters, crop and straighten, copy edits to other photos and save them all at once.</p>
     <p>Press and hold the photo to see the original — or the photo you picked in the row below for comparing. Pinch, scroll or double-tap to zoom in.</p>
     <p class="small">Privacy: everything runs on your device. No photo is uploaded, no tracking. Your last sessions are stored only in this browser.</p>

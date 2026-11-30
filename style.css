@@ -351,3 +351,32 @@ button.icon.emoji { font-size: 17px; line-height: 1; }
 .crop-orig-btn.on { background: var(--accent); color: var(--accent-text); }
 .crop-orig-btn.on::before { content: "▣ "; }
 .export-panel .check { font-size: 13.5px; }
+
+/* v0.6.0 — photo row modes */
+.strip-head { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; }
+.strip-size-hint { font-size: 11px; color: var(--text-secondary); display: none; }
+.strip-wrap.grid-mode .strip-size-hint { display: inline; }
+.seg-mini { display: inline-flex; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 2px; gap: 2px; }
+.seg-mini button { background: none; border: none; color: var(--text-secondary); font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 6px; cursor: pointer; }
+.seg-mini button.active { background: var(--accent); color: var(--accent-text); }
+.strip { --tile: 64px; }
+.thumb { width: var(--tile); height: var(--tile); }
+.strip.grid { flex-wrap: wrap; overflow-x: hidden; overflow-y: auto; height: var(--strip-h, 220px); align-content: flex-start; touch-action: pan-y; }
+.strip-handle { display: none; height: 14px; cursor: ns-resize; touch-action: none; position: relative; }
+.strip-handle::after { content: ""; position: absolute; left: 50%; top: 5px; width: 44px; height: 4px; margin-left: -22px; border-radius: 2px; background: var(--border); }
+.strip-wrap.grid-mode .strip-handle { display: block; }
+.jpg75-hint { margin-top: -2px; }
+.col-left, .col-right { display: contents; }
+
+/* v0.6.0 — wide layout (fullscreen or wide window): photo left, tools right */
+body.wide { max-width: none; padding: 10px 14px 0; }
+body.wide footer { display: none; }
+body.wide header { margin-bottom: 10px; }
+body.wide #editorView { display: grid; grid-template-columns: minmax(0, 1fr) minmax(340px, 30%); gap: 16px; height: calc(100vh - 78px); height: calc(100dvh - 78px); }
+body.wide #editorView[hidden] { display: none; }
+body.wide .col-left, body.wide .col-right { display: flex; flex-direction: column; min-height: 0; }
+body.wide .col-right { overflow-y: auto; padding-right: 4px; padding-bottom: 20px; }
+body.wide .col-left .stage { flex: 1; height: auto; min-height: 0; }
+body.wide .col-left .info-box { margin: 10px 0 0; flex: 0 0 auto; }
+body.wide #pinBtn { display: none; }
+body.wide .toolbar { flex-wrap: wrap; }
