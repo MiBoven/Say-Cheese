@@ -1,5 +1,9 @@
 # Changelog
 
+### 0.7.1 — 2026-11-30 — File name in view, original preview size
+- The current photo's file name (and its position, e.g. 3 / 40) is shown next to the Row/Grid switch
+- Preview resolution can be set to "Original" (full size — slower and uses more memory, so fewer previews are kept)
+
 ### 0.7.0 — 2026-11-30 — Undo per photo, sessions stay loaded
 - Undo/redo per photo (default 30) plus a limit for all photos together (default 1000), both in Settings
 - Group actions (paste to several photos, auto to all, metadata for all) are undone/redone on all those photos at once; later edits on other photos are kept

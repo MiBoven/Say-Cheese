@@ -72,6 +72,7 @@ At the top of the **Adjust** tab — the section can be folded (open by default,
 - "Reset all adjustments" also removes the auto profile
 
 ### Photo row & comparing
+- The **file name** of the current photo and its position (e.g. `3 / 40`) are shown next to the Row/Grid switch
 - **Row / Grid** switch above the photo row: Row scrolls sideways, Grid shows tiles you scroll down — its height can be dragged with the handle below it
 - **Tile size**: Ctrl + mouse wheel on the row (desktop) or pinch with two fingers
 - The **mouse wheel scrolls sideways** in the photo row (Row view), the Auto chips, the adjustment chips, the filters and the aspect ratios
@@ -137,6 +138,7 @@ In fullscreen with a wide screen (e.g. 16:9) — or in any wide browser window f
 - **Geometry** (90° rotation, flips, straighten with automatic cover-zoom, crop) is a single canvas transform; crop is stored in normalised coordinates, so the same edit works at preview and full resolution.
 - **Pixel engine** (`processPixels`): white balance (temperature/tint) → a luminance tone curve built as a lookup table (exposure, shadows, highlights, contrast, fade) applied as a ratio to keep colors → saturation/vibrance → mono/sepia/split toning (filters) → vignette → a light unsharp mask. Filters are just recipes on top of these values, scaled by their strength.
 - While a scale is being dragged, the preview is calculated at half size for smooth feedback, then re-rendered sharp.
+- Preview resolution (Settings): 1280 / 1600 (default) / 2048 px or **Original** — full size shows every detail without zooming in, but is slower and needs much more memory, so only 2 previews are kept instead of 4.
 - On export, the original file is decoded again at full resolution and runs through the same pipeline. For JPG, the original EXIF (APP1) block is copied in with orientation set to 1, the stale thumbnail dropped and the pixel size updated.
 - ZIP files are written by a small built-in ZIP writer (store method — JPGs are already compressed) and read by a built-in reader (stored + deflate via the browser's `DecompressionStream`).
 - Zoom/pan is a CSS transform on the preview canvas; the sharp detail view decodes the original once (only for the current photo) and renders just the visible region through the same geometry + pixel pipeline (vignette is positioned relative to the whole photo).

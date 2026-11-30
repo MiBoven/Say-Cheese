@@ -3,7 +3,7 @@
  */
 'use strict';
 
-const APP_VERSION = '0.7.0';
+const APP_VERSION = '0.7.1';
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const clone = (o) => JSON.parse(JSON.stringify(o));
@@ -982,11 +982,11 @@ async function ensurePreview(item) {
     return item.preview;
   }
   const bmp = await decode(item.file);
-  item.preview = scaledCanvas(bmp, bmp.width, bmp.height, settings.preview);
+  item.preview = scaledCanvas(bmp, bmp.width, bmp.height, settings.preview || Infinity); // 0 = original resolution
   if (bmp.close) bmp.close();
   dropCaches(item);
   previewLRU.push(item);
-  while (previewLRU.length > 4) {
+  while (previewLRU.length > (settings.preview ? 4 : 2)) { // full-size previews need much more memory
     const old = previewLRU.find((x) => x.uid !== curUid && x.uid !== compareUid);
     if (!old) break;
     previewLRU.splice(previewLRU.indexOf(old), 1);
@@ -1520,6 +1520,10 @@ function updateStripMarks() {
     }
   }
   $('stripHint').hidden = items.length < 2;
+  const ci = cur();
+  $('curName').textContent = ci ? (ci.name || 'Photo') : '';
+  $('curName').title = ci ? (ci.name || '') : '';
+  $('curPos').textContent = ci && items.length > 1 ? `${items.indexOf(ci) + 1} / ${items.length}` : '';
   $('allCount').textContent = items.length;
   const pleased = items.filter((i) => i.mark === 'pleased').length;
   $('pleasedCount').textContent = pleased;
@@ -3036,7 +3040,8 @@ function applySettingsForm() {
   const prevPreview = settings.preview;
   settings.undo = clamp(parseInt($('setUndo').value, 10) || 30, 5, 200);
   settings.undoTotal = clamp(parseInt($('setUndoTotal').value, 10) || 1000, 50, 20000);
-  settings.preview = parseInt($('setPreview').value, 10) || 1600;
+  const pv = parseInt($('setPreview').value, 10);
+  settings.preview = isNaN(pv) ? 1600 : pv;
   settings.format = $('setFormat').value;
   settings.quality = clamp(parseInt($('setQuality').value, 10) || 92, 10, 100);
   settings.keepMeta = $('setMeta').checked;
