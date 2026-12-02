@@ -71,11 +71,13 @@
 <!-- ============ Editor view ============ -->
 <section id="editorView" hidden>
   <div class="col-left" id="colLeft"></div>
+  <div class="col-divider" id="colDivider" title="Drag to resize · double-click to reset"></div>
   <div class="col-right" id="colRight"></div>
   <div class="stage-wrap" id="stageWrap">
     <div class="stage" id="stage">
       <canvas id="view"></canvas>
       <canvas id="detail" hidden></canvas>
+      <canvas id="magicLayer"></canvas>
       <div class="crop-overlay" id="cropOverlay" hidden>
         <div class="crop-box" id="cropBox">
           <div class="grid-v"></div><div class="grid-h"></div>
@@ -126,6 +128,7 @@
     <button class="tab active" data-tab="adjust">Adjust</button>
     <button class="tab" data-tab="filters">Filters</button>
     <button class="tab" data-tab="crop">Crop</button>
+    <button class="tab" data-tab="magic">Magic</button>
   </div>
 
   <!-- Adjust -->
@@ -213,6 +216,20 @@
     <button class="btn ghost small" id="resetCropBtn">Reset crop &amp; rotation</button>
   </div>
 
+  <!-- Magic -->
+  <div class="panel" id="panel-magic" hidden>
+    <p class="tool-hint magic-hint"><b>Magic Eraser</b> — tap a spot or paint over something to remove it; it is filled from its surroundings. Best for small things on a calm background (spots, dust, a cable in the sky). Zoom in for precision.</p>
+    <div class="ruler-block">
+      <div class="ruler-head">
+        <button class="ruler-label" id="brushLabel" title="Tap to reset">Brush size</button>
+        <span class="ruler-value" id="brushValue">24 px</span>
+      </div>
+      <canvas class="ruler" id="brushRuler"></canvas>
+    </div>
+    <p class="tool-hint" id="magicHow">One finger paints · two fingers zoom and move</p>
+    <button class="btn ghost small" id="magicClearBtn">Remove all magic on this photo</button>
+  </div>
+
   <!-- Export -->
   <button class="btn export-toggle" id="exportToggle" aria-expanded="false">Export <span class="chev">▾</span></button>
   <div class="panel export-panel" id="panel-export" hidden>
@@ -243,7 +260,7 @@
   </div>
 </section>
 
-<footer>Say Cheese · <span class="ver">v0.7.1</span></footer>
+<footer>Say Cheese · <span class="ver">v0.8.0</span></footer>
 
 <!-- ============ Modals ============ -->
 <div class="modal-bg" id="pasteModal" hidden>
@@ -311,7 +328,7 @@
   <div class="modal about">
     <img src="/icons/logo-512.png" alt="" class="about-logo">
     <h2>Say Cheese</h2>
-    <p class="modal-sub">For someone you like to please · <span class="ver">v0.7.1</span></p>
+    <p class="modal-sub">For someone you like to please · <span class="ver">v0.8.0</span></p>
     <p>Edit photos right in your browser: light, color, filters, crop and straighten, copy edits to other photos and save them all at once.</p>
     <p>Press and hold the photo to see the original — or the photo you picked in the row below for comparing. Pinch, scroll or double-tap to zoom in.</p>
     <p class="small">Privacy: everything runs on your device. No photo is uploaded, no tracking. Your last sessions are stored only in this browser.</p>

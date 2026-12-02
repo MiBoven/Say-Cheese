@@ -1,5 +1,11 @@
 # Changelog
 
+### 0.8.0 — 2026-12-01 — Magic Eraser
+- New Magic tab with the Magic Eraser: tap or paint to remove spots, dust, cables etc.; filled from the surroundings (patch-based, in a background worker), non-destructive, undoable, recomputed at full size on export
+- Brush size scale; one finger paints / two fingers zoom; mouse: left paints, right or Space+drag moves, Alt+wheel changes the brush
+- Undoing a group action shows what was undone and on how many photos (4 s)
+- Wide layout: info box moved to the top of the right column; the border between the columns can be dragged (double-click resets)
+
 ### 0.7.1 — 2026-11-30 — File name in view, original preview size
 - The current photo's file name (and its position, e.g. 3 / 40) is shown next to the Row/Grid switch
 - Preview resolution can be set to "Original" (full size — slower and uses more memory, so fewer previews are kept)

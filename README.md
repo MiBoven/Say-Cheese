@@ -31,7 +31,16 @@ A privacy-friendly photo editor that runs entirely in your browser. Adjust light
 - **Own filters**: "Save current look as filter" stores the current light/color/filter look (marked with ★, name pre-filled as `Cheese 01`, `Cheese 02`, …); they stay in this browser and can be deleted again
 - **Crop**: free or fixed aspect ratio (Original, 1:1, 4:3, 3:4, 16:9, 9:16), drag corners/edges/the whole box, straighten (±45°, auto-zooms so no empty corners), rotate 90°, flip horizontally/vertically
 - **Undo / Redo per photo**: every photo has its own history (30 steps by default) plus a limit for all photos together (1000 by default, oldest steps go first) — both in Settings; Ctrl+Z / Ctrl+Y on desktop
-- **Group actions** (paste to several photos, auto to all, metadata for all) are one step: undoing it on any of these photos takes it back on all of them — later edits on the other photos stay
+- **Group actions** (paste to several photos, auto to all, metadata for all) are one step: undoing it on any of these photos takes it back on all of them — later edits on the other photos stay. A message says what was undone and on how many photos (e.g. "Paste undone on 4 photos")
+
+### Magic Eraser (Magic tab)
+- **Tap** a spot or **paint** over something to remove it — the area is filled from its surroundings (patch-based "content-aware fill": it searches matching pieces of texture nearby and stitches them in, with a gentle brightness match and a softened seam)
+- Best for small things on a calm background: spots, dust, blemishes, a cable in the sky, a post in a meadow. Large objects or people get smeary
+- **Brush size** on an infinity scale (4–150 px on screen), Alt + mouse wheel on desktop
+- **Gestures**: one finger paints, two fingers zoom/move. Mouse: left button paints, right button or Space + drag moves, wheel zooms
+- The painted area shows in red until the result is ready; filling runs in a background worker, so the app stays responsive
+- **Non-destructive**: only the strokes are stored (with undo, sessions and `.xmp`), applied to the original before crop and colour. Changing sliders or crop later keeps the magic; export recomputes it at full resolution. Holding the photo shows the original without magic
+- Magic is **not copied** with copy/paste (it belongs to spots of one photo). "Remove all magic on this photo" clears it
 
 ### Zoom
 - **Pinch** with two fingers or use the **mouse wheel** to zoom (1× – 8×), drag with one finger or the mouse to move around
@@ -119,7 +128,7 @@ Under the photo: camera, aperture, shutter speed, ISO, focal length, date, size 
 - The last **3 sessions** (original photos + all edits + marks) are saved automatically — right after loading, during long loads, and whenever the app goes to the background or is closed in this browser and can be restored or deleted from "Recent sessions" on the start screen; the number is adjustable (0 = off)
 
 ### Wide layout
-In fullscreen with a wide screen (e.g. 16:9) — or in any wide browser window from 1000 px — the editor uses two columns: **left** the photo with the info box below it, **right** from the top: photo row, toolbar (without the pin button, not needed there), tabs and Export.
+In fullscreen with a wide screen (e.g. 16:9) — or in any wide browser window from 1000 px — the editor uses two columns: **left** the photo, **right** from the top: info box, photo row, toolbar (without the pin button, not needed there), tabs and Export. The **border between the columns can be dragged** (remembered; double-click resets it).
 
 ### Back button
 - In the editor, **Back** returns to the start screen (the session is saved)

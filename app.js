@@ -3,7 +3,7 @@
  */
 'use strict';
 
-const APP_VERSION = '0.7.1';
+const APP_VERSION = '0.8.0';
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const clone = (o) => JSON.parse(JSON.stringify(o));
@@ -15,7 +15,7 @@ const pad = (n, l = 2) => String(n).padStart(l, '0');
 const DEFAULT_SETTINGS = {
   undo: 30, undoTotal: 1000, preview: 1600, format: 'jpg', quality: 92,
   keepMeta: true, zip: true, sessions: 3, pinned: false, fastDrag: false, cropOrig: false,
-  stripMode: 'row', tile: 64, stripH: 220
+  stripMode: 'row', tile: 64, stripH: 220, brush: 24, rightW: 0
 };
 let settings = Object.assign({}, DEFAULT_SETTINGS);
 try { Object.assign(settings, JSON.parse(localStorage.getItem('cheese-settings') || '{}')); } catch (e) { /* ignore */ }
@@ -511,6 +511,7 @@ const defaultEdits = () => ({
   filter: { id: 'none', strength: 100, inAdj: true },
   geo: { rot: 0, flipH: false, flipV: false, angle: 0, crop: null, aspect: 'free' },
   meta: {},
+  heal: [], // Magic Eraser strokes: { pts: [[x, y]…] normalised to the photo, r: radius / longer side }
   auto: null // { id, strength, vals, offs } — what the auto profile added to adj
 });
 
@@ -826,6 +827,250 @@ function drawGeometry(src, sw, sh, geo, opts = {}) {
 }
 
 /* =========================================================
+ * Magic Eraser — fills painted areas from their surroundings
+ * (exemplar/patch based "onion peel" inpainting; self-contained so it can run in a worker)
+ * ======================================================= */
+function healCore(d, W, H, st, seed) {
+  const r = Math.max(1, st.r);
+  let minx = Infinity, miny = Infinity, maxx = -Infinity, maxy = -Infinity;
+  for (const p of st.pts) { if (p[0] < minx) minx = p[0]; if (p[0] > maxx) maxx = p[0]; if (p[1] < miny) miny = p[1]; if (p[1] > maxy) maxy = p[1]; }
+  const P = Math.max(2, Math.min(7, Math.round(r / 3)));           // patch radius
+  const S = Math.max(30, Math.round(r * 5));                        // search radius around each pixel
+  const M = S + P + 2;
+  const x0 = Math.max(0, Math.floor(minx - r - M)), y0 = Math.max(0, Math.floor(miny - r - M));
+  const x1 = Math.min(W, Math.ceil(maxx + r + M)), y1 = Math.min(H, Math.ceil(maxy + r + M));
+  const w = x1 - x0, h = y1 - y0;
+  if (w <= 2 * P + 2 || h <= 2 * P + 2) return;
+  // mask: circles along the stroke
+  const mask = new Uint8Array(w * h);
+  const stamp = (cx, cy) => {
+    const rr = r + 0.5, ya = Math.max(0, Math.floor(cy - rr - y0)), yb = Math.min(h - 1, Math.ceil(cy + rr - y0));
+    const xa = Math.max(0, Math.floor(cx - rr - x0)), xb = Math.min(w - 1, Math.ceil(cx + rr - x0));
+    for (let y = ya; y <= yb; y++) for (let x = xa; x <= xb; x++) {
+      const dx = x + x0 + 0.5 - cx, dy = y + y0 + 0.5 - cy;
+      if (dx * dx + dy * dy <= rr * rr) mask[y * w + x] = 1;
+    }
+  };
+  const pts = st.pts;
+  stamp(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) {
+    const [ax, ay] = pts[i - 1], [bx, by] = pts[i];
+    const n = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / Math.max(1, r / 3)));
+    for (let k = 1; k <= n; k++) stamp(ax + (bx - ax) * k / n, ay + (by - ay) * k / n);
+  }
+  let count = 0;
+  for (let i = 0; i < mask.length; i++) count += mask[i];
+  if (!count) return;
+  // working copy of the region (rgb)
+  const R = new Uint8Array(w * h * 3);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const g = ((y + y0) * W + x + x0) * 4, l = (y * w + x) * 3;
+    R[l] = d[g]; R[l + 1] = d[g + 1]; R[l + 2] = d[g + 2];
+  }
+  // valid source centres: whole patch inside the region and untouched by the mask
+  const I = new Int32Array((w + 1) * (h + 1));
+  for (let y = 0; y < h; y++) { let row = 0; for (let x = 0; x < w; x++) { row += mask[y * w + x]; I[(y + 1) * (w + 1) + x + 1] = I[y * (w + 1) + x + 1] + row; } }
+  const valid = (cx, cy) => {
+    if (cx < P || cy < P || cx >= w - P || cy >= h - P) return false;
+    const a = (cy - P) * (w + 1) + cx - P, b = (cy + P + 1) * (w + 1) + cx + P + 1;
+    return I[b] - I[(cy + P + 1) * (w + 1) + cx - P] - I[(cy - P) * (w + 1) + cx + P + 1] + I[a] === 0;
+  };
+  const known = new Uint8Array(w * h);
+  for (let i = 0; i < known.length; i++) known[i] = mask[i] ? 0 : 1;
+  // onion peel order: masked pixels by distance to the known area
+  const order = [], dist = new Int32Array(w * h).fill(-1);
+  let q = [];
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = y * w + x;
+    if (!mask[i]) continue;
+    if ((x > 0 && !mask[i - 1]) || (x < w - 1 && !mask[i + 1]) || (y > 0 && !mask[i - w]) || (y < h - 1 && !mask[i + w])) { dist[i] = 0; q.push(i); }
+  }
+  while (q.length) {
+    const nq = [];
+    for (const i of q) {
+      order.push(i);
+      const x = i % w, y = (i / w) | 0;
+      for (const j of [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, y > 0 ? i - w : -1, y < h - 1 ? i + w : -1]) {
+        if (j >= 0 && mask[j] && dist[j] < 0) { dist[j] = dist[i] + 1; nq.push(j); }
+      }
+    }
+    q = nq;
+  }
+  let sd = (seed | 0) || 0x9e3779b9;
+  const rnd = () => { sd ^= sd << 13; sd ^= sd >>> 17; sd ^= sd << 5; return (sd >>> 0) / 4294967296; };
+  const offX = new Int16Array(w * h), offY = new Int16Array(w * h), hasOff = new Uint8Array(w * h);
+  const cost = (px, py, qx, qy, best) => {
+    let sum = 0, n = 0;
+    for (let dy = -P; dy <= P; dy++) {
+      const ty = py + dy; if (ty < 0 || ty >= h) continue;
+      for (let dx = -P; dx <= P; dx++) {
+        const tx = px + dx; if (tx < 0 || tx >= w) continue;
+        const t = ty * w + tx; if (!known[t]) continue;
+        const a = t * 3, b = ((qy + dy) * w + qx + dx) * 3;
+        const e0 = R[a] - R[b], e1 = R[a + 1] - R[b + 1], e2 = R[a + 2] - R[b + 2];
+        sum += e0 * e0 + e1 * e1 + e2 * e2; n++;
+      }
+      if (n > 8 && sum / n > best) return Infinity;
+    }
+    return n ? sum / n : Infinity;
+  };
+  for (const i of order) {
+    if (known[i]) continue;
+    const px = i % w, py = (i / w) | 0;
+    let bx = -1, by = -1, best = Infinity;
+    const tryQ = (qx, qy) => { if (!valid(qx, qy)) return; const c = cost(px, py, qx, qy, best); if (c < best) { best = c; bx = qx; by = qy; } };
+    // coherence: continue the copy offsets of filled neighbours
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      const tx = px + dx, ty = py + dy; if (tx < 0 || ty < 0 || tx >= w || ty >= h) continue;
+      const t = ty * w + tx; if (hasOff[t]) tryQ(px + offX[t], py + offY[t]);
+    }
+    // random search: mostly nearby, some anywhere in the region
+    for (let k = 0; k < 70; k++) {
+      const far = k >= 55, rad = far ? Math.max(w, h) : S;
+      tryQ(Math.round(px + (rnd() * 2 - 1) * rad), Math.round(py + (rnd() * 2 - 1) * rad));
+    }
+    // refine around the best match
+    if (bx >= 0) for (let step = 4; step >= 1; step >>= 1) {
+      const cx = bx, cy = by;
+      for (let dy = -step; dy <= step; dy += step) for (let dx = -step; dx <= step; dx += step) if (dx || dy) tryQ(cx + dx, cy + dy);
+    }
+    if (bx < 0) { // no clean source: average of the known neighbours
+      let s0 = 0, s1 = 0, s2 = 0, n = 0;
+      for (let dy = -P; dy <= P; dy++) for (let dx = -P; dx <= P; dx++) {
+        const tx = px + dx, ty = py + dy; if (tx < 0 || ty < 0 || tx >= w || ty >= h) continue;
+        const t = ty * w + tx; if (!known[t]) continue; s0 += R[t * 3]; s1 += R[t * 3 + 1]; s2 += R[t * 3 + 2]; n++;
+      }
+      if (n) { R[i * 3] = s0 / n; R[i * 3 + 1] = s1 / n; R[i * 3 + 2] = s2 / n; }
+      known[i] = 1;
+      continue;
+    }
+    // gentle brightness/colour match between source and surroundings
+    let m0 = 0, m1 = 0, m2 = 0, mn = 0;
+    for (let dy = -P; dy <= P; dy++) for (let dx = -P; dx <= P; dx++) {
+      const tx = px + dx, ty = py + dy; if (tx < 0 || ty < 0 || tx >= w || ty >= h) continue;
+      const t = ty * w + tx; if (!known[t]) continue;
+      const a = t * 3, b = ((by + dy) * w + bx + dx) * 3;
+      m0 += R[a] - R[b]; m1 += R[a + 1] - R[b + 1]; m2 += R[a + 2] - R[b + 2]; mn++;
+    }
+    const k0 = mn ? 0.6 * m0 / mn : 0, k1 = mn ? 0.6 * m1 / mn : 0, k2 = mn ? 0.6 * m2 / mn : 0;
+    for (let dy = -P; dy <= P; dy++) for (let dx = -P; dx <= P; dx++) {
+      const tx = px + dx, ty = py + dy; if (tx < 0 || ty < 0 || tx >= w || ty >= h) continue;
+      const t = ty * w + tx; if (known[t]) continue;
+      const a = t * 3, b = ((by + dy) * w + bx + dx) * 3;
+      const c0 = R[b] + k0, c1 = R[b + 1] + k1, c2 = R[b + 2] + k2;
+      R[a] = c0 < 0 ? 0 : c0 > 255 ? 255 : c0; R[a + 1] = c1 < 0 ? 0 : c1 > 255 ? 255 : c1; R[a + 2] = c2 < 0 ? 0 : c2 > 255 ? 255 : c2;
+      known[t] = 1; offX[t] = bx - px; offY[t] = by - py; hasOff[t] = 1;
+    }
+  }
+  // soften the seam along the mask edge, then write back
+  const R2 = R.slice();
+  for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+    const i = y * w + x;
+    if (!mask[i]) continue;
+    if (mask[i - 1] && mask[i + 1] && mask[i - w] && mask[i + w]) continue;
+    for (let c = 0; c < 3; c++) {
+      let s = 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) s += R[((y + dy) * w + x + dx) * 3 + c];
+      R2[i * 3 + c] = s / 9;
+    }
+  }
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = y * w + x; if (!mask[i]) continue;
+    const g = ((y + y0) * W + x + x0) * 4;
+    d[g] = R2[i * 3]; d[g + 1] = R2[i * 3 + 1]; d[g + 2] = R2[i * 3 + 2];
+  }
+}
+// strokes (normalised) → pixel strokes for an image of sw × sh
+function healStrokesPx(heal, sw, sh) {
+  const L = Math.max(sw, sh);
+  return heal.map((s, k) => ({ pts: s.pts.map((p) => [p[0] * sw, p[1] * sh]), r: Math.max(1, s.r * L), seed: 1234567 + k * 7919 }));
+}
+const Heal = {
+  worker: null, jobs: new Map(), next: 1,
+  init() {
+    if (this.worker !== null) return;
+    try {
+      const src = 'const healCore = ' + healCore.toString() + ';\n' +
+        'self.onmessage = (e) => { const { id, buf, W, H, strokes } = e.data; const d = new Uint8ClampedArray(buf);' +
+        ' for (const s of strokes) healCore(d, W, H, s, s.seed); self.postMessage({ id, buf }, [buf]); };';
+      this.worker = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+      this.worker.onmessage = (e) => { const j = this.jobs.get(e.data.id); if (j) { this.jobs.delete(e.data.id); j(new Uint8ClampedArray(e.data.buf)); } };
+      this.worker.onerror = () => { this.worker = false; };
+    } catch (e) { this.worker = false; }
+  },
+  // heal `data` (Uint8ClampedArray, W×H) with pixel strokes; resolves with the healed pixels
+  run(data, W, H, strokes) {
+    this.init();
+    if (!strokes.length) return Promise.resolve(data);
+    if (!this.worker) { for (const s of strokes) healCore(data, W, H, s, s.seed); return Promise.resolve(data); }
+    return new Promise((res) => {
+      const id = this.next++;
+      this.jobs.set(id, res);
+      const buf = data.buffer.slice(0);
+      this.worker.postMessage({ id, buf, W, H, strokes }, [buf]);
+    });
+  }
+};
+const healKey = (item) => JSON.stringify(item.edits.heal || []);
+// healed copy of a canvas (sync — for the small 200 px copy)
+function healedSmall(item) {
+  const heal = item.edits.heal || [];
+  if (!heal.length) return item.small;
+  const key = healKey(item);
+  if (item.hs && item.hs.key === key) return item.hs.canvas;
+  const c = document.createElement('canvas'); c.width = item.small.width; c.height = item.small.height;
+  const ctx = c.getContext('2d'); ctx.drawImage(item.small, 0, 0);
+  const d = ctx.getImageData(0, 0, c.width, c.height);
+  for (const s of healStrokesPx(heal, c.width, c.height)) healCore(d.data, c.width, c.height, s, s.seed);
+  ctx.putImageData(d, 0, 0);
+  item.hs = { key, canvas: c };
+  return c;
+}
+// healed preview (async; returns the best available canvas right away)
+function healedPreview(item) {
+  const heal = item.edits.heal || [];
+  if (!heal.length || !item.preview) return item.preview;
+  const key = healKey(item) + '@' + item.preview.width;
+  if (item.hp && item.hp.key === key) return item.hp.canvas;
+  if (item.hpPending !== key) {
+    item.hpPending = key;
+    const pw = item.preview.width, ph = item.preview.height;
+    // continue from the last result when only new strokes were added
+    let base = item.preview, done = 0;
+    if (item.hp && item.hp.w === pw) {
+      const prev = item.hp.heal;
+      if (prev.length <= heal.length && JSON.stringify(prev) === JSON.stringify(heal.slice(0, prev.length))) { base = item.hp.canvas; done = prev.length; }
+    }
+    const c = document.createElement('canvas'); c.width = pw; c.height = ph;
+    const ctx = c.getContext('2d'); ctx.drawImage(base, 0, 0);
+    const d = ctx.getImageData(0, 0, pw, ph);
+    const strokes = healStrokesPx(heal, pw, ph).slice(done);
+    const healCopy = clone(heal);
+    showBusy(true);
+    Heal.run(d.data, pw, ph, strokes).then((px) => {
+      showBusy(false);
+      if (item.hpPending !== key) return;
+      item.hpPending = null;
+      ctx.putImageData(new ImageData(px, pw, ph), 0, 0);
+      item.hp = { key, canvas: c, heal: healCopy, w: pw };
+      item.gc = null; item.cmpKey = null;
+      if (item.uid === curUid) requestRender(); else updateThumb(item);
+    });
+  }
+  return item.hp && item.hp.w === item.preview.width ? item.hp.canvas : item.preview;
+}
+// healed full-resolution canvas (for export and the sharp zoom detail)
+async function healedFull(bmp, heal) {
+  const c = document.createElement('canvas'); c.width = bmp.width; c.height = bmp.height;
+  const ctx = c.getContext('2d'); ctx.drawImage(bmp, 0, 0);
+  if (!heal || !heal.length) return c;
+  const d = ctx.getImageData(0, 0, c.width, c.height);
+  const px = await Heal.run(d.data, c.width, c.height, healStrokesPx(heal, c.width, c.height));
+  ctx.putImageData(new ImageData(px, c.width, c.height), 0, 0);
+  return c;
+}
+
+/* =========================================================
  * Infinity ruler (Samsung-style scale you swipe)
  * ======================================================= */
 class Ruler {
@@ -990,7 +1235,7 @@ async function ensurePreview(item) {
     const old = previewLRU.find((x) => x.uid !== curUid && x.uid !== compareUid);
     if (!old) break;
     previewLRU.splice(previewLRU.indexOf(old), 1);
-    old.preview = null; dropCaches(old);
+    old.preview = null; old.hp = null; old.hpPending = null; dropCaches(old);
   }
   return item.preview;
 }
@@ -1242,14 +1487,15 @@ function requestRender() {
 
 // Geometry result is cached per photo ('hi' = preview, 'low' = half size while dragging)
 function geoSource(item, full, low) {
-  const key = JSON.stringify(item.edits.geo) + (full ? 'F' : '') + item.preview.width;
+  const base = healedPreview(item);
+  const key = JSON.stringify(item.edits.geo) + (full ? 'F' : '') + item.preview.width + (base === item.preview ? '' : '|' + item.hp.key);
   item.gc = item.gc || {};
   const slot = low ? 'low' : 'hi';
   let c = item.gc[slot];
   if (!c || c.key !== key) {
-    let src = item.preview;
+    let src = base;
     if (low) {
-      if (!item.previewLow) item.previewLow = scaledCanvas(src, src.width, src.height, Math.max(src.width, src.height) / 2);
+      if (!item.previewLow || item.previewLowKey !== key) { item.previewLow = scaledCanvas(src, src.width, src.height, Math.max(src.width, src.height) / 2); item.previewLowKey = key; }
       src = item.previewLow;
     }
     const g = drawGeometry(src, src.width, src.height, item.edits.geo, { full });
@@ -1268,6 +1514,7 @@ function renderItemData(item, full, low) {
 }
 
 function renderNow(item) {
+  if (tab === 'magic' && !item.hpPending && !stroke) clearMagicLayer();
   const low = settings.fastDrag && !!pending && item.preview.width * item.preview.height > 600000;
   const data = renderItemData(item, tab === 'crop', low);
   lastRender = data;
@@ -1299,6 +1546,7 @@ function applyZoom() {
   if (zoom.z <= 1.001) { zoom.z = 1; zoom.tx = 0; zoom.ty = 0; }
   clampPan();
   view.style.transform = zoom.z === 1 ? '' : `translate(${zoom.tx}px, ${zoom.ty}px) scale(${zoom.z})`;
+  $('magicLayer').style.transform = view.style.transform;
   const zb = $('zoomBtn');
   zb.hidden = zoom.z === 1;
   zb.textContent = zoom.z.toFixed(1) + '×';
@@ -1319,10 +1567,23 @@ $('zoomBtn').addEventListener('pointerdown', (e) => e.stopPropagation());
 const rel = (e) => { const r = stage.getBoundingClientRect(); return { x: e.clientX - r.left - r.width / 2, y: e.clientY - r.top - r.height / 2 }; };
 const pts = new Map();
 let gest = null, holdTimer = null, lastTap = { t: 0, x: 0, y: 0 };
+function startPinch() {
+  const [a, b] = [...pts.values()];
+  gest = { mode: 'pinch', d0: Math.hypot(a.x - b.x, a.y - b.y) || 1, z0: zoom.z, m0: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, tx0: zoom.tx, ty0: zoom.ty, moved: true };
+}
 stage.addEventListener('pointerdown', (e) => {
   if (tab === 'crop' || e.target.closest('.crop-overlay') || !cur()) return;
   stage.setPointerCapture(e.pointerId);
   pts.set(e.pointerId, rel(e));
+  if (tab === 'magic') {
+    if (pts.size === 1) {
+      const p = rel(e);
+      const pan = e.pointerType === 'mouse' && (e.button === 1 || e.button === 2 || spaceDown);
+      if (pan) { gest = { mode: 'one', x0: p.x, y0: p.y, tx0: zoom.tx, ty0: zoom.ty, moved: true, t0: 0 }; stage.classList.add('panning'); }
+      else { gest = { mode: 'paint' }; strokeStart(e); }
+    } else if (pts.size === 2) { strokeCancel(); startPinch(); }
+    return;
+  }
   if (pts.size === 1) {
     const p = rel(e);
     gest = { mode: 'one', x0: p.x, y0: p.y, tx0: zoom.tx, ty0: zoom.ty, moved: false, t0: Date.now() };
@@ -1330,13 +1591,14 @@ stage.addEventListener('pointerdown', (e) => {
     holdTimer = setTimeout(() => { if (gest && !gest.moved) showAlt(); }, 110);
   } else if (pts.size === 2) {
     clearTimeout(holdTimer);
-    const [a, b] = [...pts.values()];
-    gest = { mode: 'pinch', d0: Math.hypot(a.x - b.x, a.y - b.y) || 1, z0: zoom.z, m0: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, tx0: zoom.tx, ty0: zoom.ty, moved: true };
+    startPinch();
   }
 });
 stage.addEventListener('pointermove', (e) => {
+  if (tab === 'magic' && e.pointerType === 'mouse' && !gest) drawBrushRing(e);
   if (!pts.has(e.pointerId) || !gest) return;
   pts.set(e.pointerId, rel(e));
+  if (gest.mode === 'paint') { strokeMove(e); return; }
   if (gest.mode === 'pinch' && pts.size >= 2) {
     const [a, b] = [...pts.values()];
     const d = Math.hypot(a.x - b.x, a.y - b.y);
@@ -1356,6 +1618,11 @@ function pointerEnd(e) {
   if (!pts.has(e.pointerId)) return;
   const p = pts.get(e.pointerId);
   pts.delete(e.pointerId);
+  stage.classList.remove('panning');
+  if (gest && gest.mode === 'paint') {
+    if (!pts.size) { gest = null; if (e.type === 'pointerup') strokeCommit(); else strokeCancel(); }
+    return;
+  }
   if (gest && gest.mode === 'pinch') {
     if (pts.size === 1) { const q = [...pts.values()][0]; gest = { mode: 'one', x0: q.x, y0: q.y, tx0: zoom.tx, ty0: zoom.ty, moved: true, t0: 0 }; }
     else if (!pts.size) gest = null;
@@ -1378,6 +1645,7 @@ stage.addEventListener('pointercancel', pointerEnd);
 stage.addEventListener('wheel', (e) => {
   if (tab === 'crop' || !cur()) return;
   e.preventDefault();
+  if (tab === 'magic' && e.altKey) { brushRuler.set(brushRuler.value + (e.deltaY < 0 ? 2 : -2), true); drawBrushRing(e); return; }
   const p = rel(e);
   zoomAt(zoom.z * Math.exp(-e.deltaY * 0.0018), p.x, p.y);
 }, { passive: false });
@@ -1407,7 +1675,17 @@ async function renderDetail() {
     item.fullBmp = await decode(item.file);
     if (token !== detailToken || cur() !== item) return;
   }
-  const bmp = item.fullBmp, geo = item.edits.geo;
+  let bmp = item.fullBmp;
+  const geo = item.edits.geo;
+  if ((item.edits.heal || []).length) {
+    const hk = healKey(item);
+    if (!item.fh || item.fh.key !== hk) {
+      const c = await healedFull(item.fullBmp, item.edits.heal);
+      if (token !== detailToken || cur() !== item) return;
+      item.fh = { key: hk, canvas: c };
+    }
+    bmp = item.fh.canvas;
+  }
   const { W, H } = geoDims(bmp.width, bmp.height, geo);
   const c = geo.crop || { x: 0, y: 0, w: 1, h: 1 };
   const regW = (x1 - x0) * c.w * W, regH = (y1 - y0) * c.h * H; // original pixels in view
@@ -1499,7 +1777,7 @@ function appendThumb(item) {
 function isEdited(e) {
   const g = e.geo || {};
   return TOOLS.some((t) => e.adj[t.k]) || (e.filter && e.filter.id !== 'none') ||
-    g.rot || g.flipH || g.flipV || g.angle || !!g.crop || Object.keys(e.meta || {}).length > 0;
+    g.rot || g.flipH || g.flipV || g.angle || !!g.crop || Object.keys(e.meta || {}).length > 0 || (e.heal || []).length > 0;
 }
 function updateStripMarks() {
   for (const item of items) {
@@ -1584,7 +1862,7 @@ $('markBtn').addEventListener('click', () => { if (cur()) openMarkMenu(curUid); 
 function selectItem(uid, force) {
   if (uid === curUid && !force) return;
   const prev = cur();
-  if (prev && prev.uid !== uid && prev.fullBmp) { if (prev.fullBmp.close) prev.fullBmp.close(); prev.fullBmp = null; }
+  if (prev && prev.uid !== uid && prev.fullBmp) { if (prev.fullBmp.close) prev.fullBmp.close(); prev.fullBmp = null; prev.fh = null; }
   curUid = uid;
   resetZoom();
   if (compareUid === uid) compareUid = null;
@@ -1606,7 +1884,8 @@ function scheduleThumb(item) {
 }
 function smallRender(item, editsOverride) {
   const edits = editsOverride || item.edits;
-  const g = drawGeometry(item.small, item.small.width, item.small.height, edits.geo);
+  const sm = healedSmall(item);
+  const g = drawGeometry(sm, sm.width, sm.height, edits.geo);
   const ctx = g.getContext('2d');
   const d = ctx.getImageData(0, 0, g.width, g.height);
   processPixels(d.data, d.data, g.width, g.height, effectiveParams(edits), 0.4);
@@ -1813,7 +2092,7 @@ function setMeta(key, value, all) {
     if (JSON.stringify(before) !== JSON.stringify(it.edits)) changes.push({ uid: it.uid, before, after: clone(it.edits) });
   }
   metaOpenKey = null;
-  if (changes.length) { pushHistory(changes); renderInfo(); updateNamePreview(); }
+  if (changes.length) { pushHistory(changes, all ? 'Metadata' : null); renderInfo(); updateNamePreview(); }
   renderMeta();
   if (all && changes.length) toast(`Applied to ${changes.length} photo${changes.length === 1 ? '' : 's'}`);
 }
@@ -1852,9 +2131,9 @@ function forgetEntry(e) {
   for (const c of e.changes) { const st = hist.per.get(c.uid); if (st) { dropEntryFrom(st.undo, e); dropEntryFrom(st.redo, e); } }
   dropEntryFrom(hist.all, e);
 }
-function pushHistory(changes) {
+function pushHistory(changes, label) {
   for (const c of changes) { const it = byUid(c.uid); if (it && it.mark === 'needs') it.mark = null; }
-  const entry = { changes };
+  const entry = { changes, label: label || null };
   for (const c of changes) {
     const st = histStack(c.uid);
     st.redo.slice().forEach((e) => forgetEntry(e)); // a new edit ends the redo path of this photo
@@ -1873,7 +2152,7 @@ function pushHistory(changes) {
 // Field-wise: only parts that still look like the other side are changed back, so newer
 // edits on other photos survive when a shared step is undone.
 function revertFields(ed, from, to) {
-  for (const key of ['filter', 'geo', 'meta', 'auto']) {
+  for (const key of ['filter', 'geo', 'meta', 'auto', 'heal']) {
     if (JSON.stringify(from[key]) !== JSON.stringify(to[key]) && JSON.stringify(ed[key]) === JSON.stringify(from[key])) ed[key] = clone(to[key]);
   }
   for (const t of TOOLS) {
@@ -1894,7 +2173,7 @@ function applyHistory(dir) {
     const s2 = histStack(c.uid);
     if (dir === 'undo') { dropEntryFrom(s2.undo, e); s2.redo.push(e); } else { dropEntryFrom(s2.redo, e); s2.undo.push(e); }
   }
-  if (touched.length > 1) toast(`${dir === 'undo' ? 'Undone' : 'Redone'} on ${touched.length} photos`, 1800);
+  if (touched.length > 1) toast(`${e.label || 'Change'} ${dir === 'undo' ? 'undone' : 'redone'} on ${touched.length} photos`, 4000);
   updateHistoryButtons();
   afterEditChange(touched);
   updateStripMarks();
@@ -1957,7 +2236,7 @@ $('pasteApply').addEventListener('click', () => {
   }
   closeModal('pasteModal');
   if (!changes.length) { toast('Nothing changed'); return; }
-  pushHistory(changes);
+  pushHistory(changes, 'Paste');
   afterEditChange(changes.map((c) => byUid(c.uid)));
   toast(changes.length === 1 ? 'Edits pasted' : `Edits pasted to ${changes.length} photos`);
 });
@@ -2014,7 +2293,9 @@ function setTab(t) {
   const wasCrop = tab === 'crop';
   tab = t;
   document.querySelectorAll('.tab').forEach((x) => x.classList.toggle('active', x.dataset.tab === t));
-  ['adjust', 'filters', 'crop'].forEach((p) => { $('panel-' + p).hidden = p !== t; });
+  ['adjust', 'filters', 'crop', 'magic'].forEach((p) => { $('panel-' + p).hidden = p !== t; });
+  stage.classList.toggle('magic-mode', t === 'magic');
+  if (t !== 'magic') clearMagicLayer();
   $('cropOverlay').hidden = t !== 'crop';
   if (t === 'crop') resetZoom();
   if (t === 'filters') updateFilterThumbs();
@@ -2116,9 +2397,10 @@ function nextCheeseName() {
 
 // Image statistics of the (cropped) photo, from its 200 px copy
 function analyze(item) {
-  const key = JSON.stringify(item.edits.geo);
+  const key = JSON.stringify(item.edits.geo) + healKey(item);
   if (item.anaKey === key) return item.ana;
-  const g = drawGeometry(item.small, item.small.width, item.small.height, item.edits.geo);
+  const sm = healedSmall(item);
+  const g = drawGeometry(sm, sm.width, sm.height, item.edits.geo);
   const d = g.getContext('2d').getImageData(0, 0, g.width, g.height).data;
   const hist = new Uint32Array(256);
   let n = 0, sumL = 0, sumSat = 0, hi = 0, lo = 0, skin = 0, green = 0, brightNeutral = 0;
@@ -2352,7 +2634,7 @@ $('autoAllBtn').addEventListener('click', () => {
     if (JSON.stringify(before) !== JSON.stringify(x.edits)) changes.push({ uid: x.uid, before, after: clone(x.edits) });
   }
   showBusy(false);
-  if (changes.length) { pushHistory(changes); afterEditChange(changes.map((c) => byUid(c.uid))); }
+  if (changes.length) { pushHistory(changes, 'Auto profile'); afterEditChange(changes.map((c) => byUid(c.uid))); }
   toast(`${findAuto(id).name} applied to ${changes.length} more photo${changes.length === 1 ? '' : 's'} — each analysed individually`);
 });
 $('autoSaveBtn').addEventListener('click', () => openNameModal('auto'));
@@ -2422,7 +2704,8 @@ function updateFilterThumbs() {
     const it = cur();
     if (!it || tab !== 'filters') { syncFilters(); return; }
     // square center crop of the edited (geometry) small image, adjustments included
-    const base = drawGeometry(it.small, it.small.width, it.small.height, it.edits.geo);
+    const sm = healedSmall(it);
+    const base = drawGeometry(sm, sm.width, sm.height, it.edits.geo);
     const S = 152, sq = document.createElement('canvas');
     sq.width = S; sq.height = S;
     const m = Math.min(base.width, base.height);
@@ -2599,6 +2882,92 @@ $('exportXmpBtn').addEventListener('click', () => {
   const xmp = xmpDocument({ crs: toCrs(effectiveParams(it.edits), null), name, preset: true, cheese: { Version: APP_VERSION } });
   download(new Blob([xmp], { type: 'application/rdf+xml' }), name.replace(/[^\w\- ]+/g, '_') + '.xmp');
   toast(findFilter(it.edits.filter.id).lut ? 'Saved as .xmp — the LUT part can only be saved as .cube' : 'Saved as .xmp (Lightroom / Camera Raw preset)', 3000);
+});
+
+/* =========================================================
+ * Magic tab — painting strokes for the Magic Eraser
+ * ======================================================= */
+let spaceDown = false, stroke = null;
+const magicLayer = $('magicLayer'), mctx = magicLayer.getContext('2d');
+const brushRuler = new Ruler($('brushRuler'), {
+  min: 4, max: 150, def: 24, label: 25,
+  onChange: (v) => { settings.brush = v; $('brushValue').textContent = v + ' px'; clearTimeout(brushRuler.t); brushRuler.t = setTimeout(saveSettings, 400); }
+});
+$('brushLabel').addEventListener('click', () => brushRuler.reset());
+if (isTouchFirst()) $('magicHow').textContent = 'One finger paints · two fingers zoom and move';
+else $('magicHow').textContent = 'Mouse: left button paints · right button or Space + drag moves · wheel zooms · Alt + wheel changes the brush';
+function isTouchFirst() { return !(window.matchMedia && matchMedia('(hover: hover) and (pointer: fine)').matches); }
+// screen point → pixel of the shown (cropped) picture
+function screenToView(e) {
+  const rc = view.getBoundingClientRect();
+  const f = Math.min(rc.width / view.width, rc.height / view.height);
+  return { x: (e.clientX - rc.left - (rc.width - view.width * f) / 2) / f, y: (e.clientY - rc.top - (rc.height - view.height * f) / 2) / f, f };
+}
+// pixel of the shown picture → position on the photo itself (0…1), undoing crop, straighten, flips and rotation
+function viewToPhoto(vx, vy) {
+  const it = cur(), pw = it.preview.width, ph = it.preview.height, geo = it.edits.geo;
+  const { W, H } = geoDims(pw, ph, geo);
+  const c = geo.crop || { x: 0, y: 0, w: 1, h: 1 };
+  const k = (c.w * W) / view.width;
+  const a = (geo.angle * Math.PI) / 180;
+  const sc = Math.abs(Math.cos(a)) + Math.max(W / H, H / W) * Math.abs(Math.sin(a));
+  const m = new DOMMatrix().translate(-c.x * W + W / 2, -c.y * H + H / 2).rotate(geo.angle).scale(sc * (geo.flipH ? -1 : 1), sc * (geo.flipV ? -1 : 1)).rotate(geo.rot * 90);
+  const q = m.inverse().transformPoint(new DOMPoint(vx * k, vy * k));
+  return { x: (q.x + pw / 2) / pw, y: (q.y + ph / 2) / ph, k, sc, L: Math.max(pw, ph) };
+}
+function syncMagicLayer() {
+  if (magicLayer.width !== view.width || magicLayer.height !== view.height) { magicLayer.width = view.width; magicLayer.height = view.height; }
+}
+function clearMagicLayer() { mctx.clearRect(0, 0, magicLayer.width, magicLayer.height); }
+function strokeStart(e) {
+  syncMagicLayer();
+  const v = screenToView(e);
+  stroke = { view: [[v.x, v.y]], rView: settings.brush / v.f }; // brush size in screen px → shown-picture px
+  drawStroke();
+}
+function strokeMove(e) {
+  if (!stroke) return;
+  const v = screenToView(e), last = stroke.view[stroke.view.length - 1];
+  if (Math.hypot(v.x - last[0], v.y - last[1]) < stroke.rView / 4) return;
+  stroke.view.push([v.x, v.y]);
+  drawStroke();
+}
+function drawStroke() {
+  clearMagicLayer();
+  if (!stroke) return;
+  mctx.strokeStyle = mctx.fillStyle = 'rgba(255, 70, 70, 0.5)';
+  mctx.lineWidth = stroke.rView * 2; mctx.lineCap = mctx.lineJoin = 'round';
+  mctx.beginPath();
+  stroke.view.forEach(([x, y], i) => (i ? mctx.lineTo(x, y) : mctx.moveTo(x, y)));
+  if (stroke.view.length === 1) { mctx.arc(stroke.view[0][0], stroke.view[0][1], stroke.rView, 0, Math.PI * 2); mctx.fill(); } else mctx.stroke();
+}
+function drawBrushRing(e) {
+  if (stroke || healBusy()) return;
+  syncMagicLayer(); clearMagicLayer();
+  const v = screenToView(e);
+  mctx.lineWidth = Math.max(1, 1.5 / v.f);
+  mctx.strokeStyle = 'rgba(255,255,255,0.9)';
+  mctx.beginPath(); mctx.arc(v.x, v.y, settings.brush / v.f, 0, Math.PI * 2); mctx.stroke();
+  mctx.strokeStyle = 'rgba(0,0,0,0.6)';
+  mctx.beginPath(); mctx.arc(v.x, v.y, settings.brush / v.f + mctx.lineWidth, 0, Math.PI * 2); mctx.stroke();
+}
+stage.addEventListener('pointerleave', () => { if (tab === 'magic' && !stroke && !healBusy()) clearMagicLayer(); });
+function healBusy() { const it = cur(); return !!(it && it.hpPending); }
+function strokeCancel() { stroke = null; clearMagicLayer(); }
+function strokeCommit() {
+  const it = cur(); if (!stroke || !it) { strokeCancel(); return; }
+  const r5 = (x) => Math.round(x * 100000) / 100000;
+  const p0 = viewToPhoto(0, 0);
+  const pts = stroke.view.map(([x, y]) => { const q = viewToPhoto(x, y); return [r5(q.x), r5(q.y)]; });
+  const r = r5((stroke.rView * p0.k / p0.sc) / p0.L);
+  stroke = null;
+  editOnce((ed) => { ed.heal = [...(ed.heal || []), { pts, r }]; });
+  // the red mark stays until the filled result is shown (see renderNow)
+}
+$('magicClearBtn').addEventListener('click', () => {
+  const it = cur(); if (!it || !(it.edits.heal || []).length) { toast('No magic on this photo yet'); return; }
+  editOnce((ed) => { ed.heal = []; });
+  clearMagicLayer();
 });
 
 /* =========================================================
@@ -2807,8 +3176,10 @@ function updateNamePreview() {
 
 async function renderFull(item, fmt, quality) {
   const bmp = await decode(item.file);
-  const g = drawGeometry(bmp, bmp.width, bmp.height, item.edits.geo, { bg: fmt === 'jpg' ? '#ffffff' : null });
+  const src = (item.edits.heal || []).length ? await healedFull(bmp, item.edits.heal) : bmp;
+  const g = drawGeometry(src, bmp.width, bmp.height, item.edits.geo, { bg: fmt === 'jpg' ? '#ffffff' : null });
   if (bmp.close) bmp.close();
+  if (src !== bmp) src.width = src.height = 1;
   const ctx = g.getContext('2d');
   const d = ctx.getImageData(0, 0, g.width, g.height);
   processPixels(d.data, d.data, g.width, g.height, effectiveParams(item.edits), 1);
@@ -3073,9 +3444,9 @@ document.addEventListener('keydown', (e) => {
   else if (mod && (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey))) { e.preventDefault(); $('redoBtn').click(); }
   else if (mod && e.key.toLowerCase() === 'c') { $('copyBtn').click(); }
   else if (mod && e.key.toLowerCase() === 'v') { $('pasteBtn').click(); }
-  else if (e.key === ' ' && !e.repeat) { e.preventDefault(); showAlt(); }
+  else if (e.key === ' ' && !e.repeat) { e.preventDefault(); if (tab === 'magic') spaceDown = true; else showAlt(); }
 });
-document.addEventListener('keyup', (e) => { if (e.key === ' ') hideAlt(); });
+document.addEventListener('keyup', (e) => { if (e.key === ' ') { spaceDown = false; hideAlt(); } });
 
 /* =========================================================
  * Share target & service worker
@@ -3212,7 +3583,7 @@ $('strip').addEventListener('wheel', (e) => {
 })();
 
 /* Wide layout: photo + info left, everything else right (fullscreen or a wide window) */
-const EDITOR_ORDER = [...$('editorView').children].filter((el) => !el.classList.contains('col-left') && !el.classList.contains('col-right'));
+const EDITOR_ORDER = [...$('editorView').children].filter((el) => !el.classList.contains('col-left') && !el.classList.contains('col-right') && !el.classList.contains('col-divider'));
 function applyLayout() {
   const w = innerWidth, h = innerHeight;
   const wide = (!!document.fullscreenElement || w >= 1000) && w / h >= 1.25 && w >= 640;
@@ -3221,14 +3592,15 @@ function applyLayout() {
     document.body.classList.toggle('wide', wide);
     const ev = $('editorView'), L = $('colLeft'), R = $('colRight');
     if (wide) {
-      L.append($('stage'), $('infoBox'));
-      R.append($('stripWrap'), $('toolbar'), $('tabs'), $('panel-adjust'), $('panel-filters'), $('panel-crop'), $('exportToggle'), $('panel-export'));
+      L.append($('stage'));
+      R.append($('infoBox'), $('stripWrap'), $('toolbar'), $('tabs'), $('panel-adjust'), $('panel-filters'), $('panel-crop'), $('panel-magic'), $('exportToggle'), $('panel-export'));
     } else {
       $('stageWrap').append($('stage'), $('toolbar'));
       EDITOR_ORDER.forEach((el) => ev.appendChild(el));
     }
     applyPin();
   }
+  applyRightWidth();
   if (wide) {
     const ev = $('editorView');
     if (!ev.hidden) ev.style.height = Math.max(300, innerHeight - ev.getBoundingClientRect().top - 10) + 'px';
@@ -3236,10 +3608,33 @@ function applyLayout() {
   requestAnimationFrame(() => { Ruler.redrawAll(); if (zoom.z > 1) applyZoom(); layoutCrop(); });
 }
 window.addEventListener('resize', applyLayout);
+
+/* Divider between the columns (wide layout): drag to resize, double-click to reset */
+function applyRightWidth() {
+  const ev = $('editorView');
+  if (!wideOn || !settings.rightW) { ev.style.removeProperty('--right-w'); return; }
+  const max = Math.max(320, ev.getBoundingClientRect().width - 360);
+  ev.style.setProperty('--right-w', clamp(settings.rightW, 300, max) + 'px');
+}
+(function colDivider() {
+  const d = $('colDivider'); let on = false;
+  d.addEventListener('pointerdown', (e) => { on = true; d.setPointerCapture(e.pointerId); d.classList.add('drag'); e.preventDefault(); });
+  d.addEventListener('pointermove', (e) => {
+    if (!on) return;
+    const r = $('editorView').getBoundingClientRect();
+    settings.rightW = Math.round(clamp(r.right - e.clientX - 5, 300, Math.max(320, r.width - 360)));
+    applyRightWidth();
+    if (zoom.z > 1) applyZoom();
+  });
+  const end = () => { if (!on) return; on = false; d.classList.remove('drag'); saveSettings(); Ruler.redrawAll(); layoutCrop(); scheduleDetail(); };
+  d.addEventListener('pointerup', end); d.addEventListener('pointercancel', end);
+  d.addEventListener('dblclick', () => { settings.rightW = 0; saveSettings(); applyRightWidth(); requestAnimationFrame(() => Ruler.redrawAll()); });
+})();
 document.addEventListener('fullscreenchange', () => setTimeout(applyLayout, 60));
 
 const sharedLaunch = new URLSearchParams(location.search).has('share');
 initHistory();
+brushRuler.setValue(settings.brush); $('brushValue').textContent = settings.brush + ' px';
 applyStrip();
 applyLayout();
 showStart();
