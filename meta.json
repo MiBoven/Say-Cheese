@@ -1,0 +1,9 @@
+{
+  "name": "Say Cheese",
+  "subdomain": "cheese.michels.world",
+  "tagline": "For someone you like to please",
+  "description": "Fotoeditor mit Licht-/Farbanpassungen, Filtern, Zuschnitt/Begradigung und Magic Eraser – inkl. Stapelbearbeitung für mehrere Fotos.",
+  "icon": "/icons/logo-512.png",
+  "version": "0.9.0",
+  "tags": ["foto", "editor", "filter"]
+}
