@@ -3,7 +3,7 @@
  */
 'use strict';
 
-const APP_VERSION = '0.8.0';
+const APP_VERSION = '0.9.0';
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const clone = (o) => JSON.parse(JSON.stringify(o));
@@ -546,7 +546,7 @@ function decodeLut(f) {
   for (let i = 0; i < u16.length; i++) u16[i] = bin.charCodeAt(2 * i) | (bin.charCodeAt(2 * i + 1) << 8);
   const data = new Float32Array(u16.length);
   for (let i = 0; i < u16.length; i++) data[i] = u16[i] / 65535;
-  const l = { size: f.lut.size, data };
+  const l = { size: f.lut.size, data, key: f.id };
   lutCacheMap.set(f.id, l);
   return l;
 }
@@ -795,6 +795,76 @@ function processPixels(src, dst, w, h, p, sharpScale = 1, frame = null) {
       }
     }
   }
+}
+
+/* =========================================================
+ * Multi-core: processPixels in horizontal stripes on a pool of workers
+ * (results are identical to the single-thread version)
+ * ======================================================= */
+const Pool = {
+  workers: null, jobs: new Map(), next: 1, luts: [],
+  size: Math.max(1, Math.min(8, (navigator.hardwareConcurrency || 2) - 1)),
+  init() {
+    if (this.workers !== null) return;
+    this.workers = [];
+    if (this.size < 2 || typeof Worker === 'undefined') return;
+    try {
+      const src = [
+        'const clamp = ' + clamp.toString() + ';',
+        'const smooth = ' + smooth.toString() + ';',
+        hueRGB.toString(),
+        "let lutCache = { key: '', lut: null };",
+        toneLUT.toString(),
+        processPixels.toString(),
+        'const luts = new Map();',
+        'self.onmessage = (e) => { const m = e.data;',
+        ' if (m.lutKey) { if (m.lutData) luts.set(m.lutKey, { size: m.lutSize, data: m.lutData }); m.p.lut = luts.get(m.lutKey) || null; }',
+        ' const d = new Uint8ClampedArray(m.buf); processPixels(d, d, m.w, m.h, m.p, m.sharpScale, m.frame);',
+        ' self.postMessage({ id: m.id, buf: m.buf }, [m.buf]); };'
+      ].join('\n');
+      const url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
+      for (let i = 0; i < this.size; i++) {
+        const w = new Worker(url);
+        w.onmessage = (e) => { const j = this.jobs.get(e.data.id); if (j) { this.jobs.delete(e.data.id); j(e.data.buf); } };
+        w.onerror = () => { this.workers = []; }; // fall back to the main thread
+        this.luts.push(new Set());
+        this.workers.push(w);
+      }
+    } catch (e) { this.workers = []; }
+  },
+  send(i, msg, transfer) {
+    return new Promise((res) => { const id = this.next++; msg.id = id; this.jobs.set(id, res); this.workers[i].postMessage(msg, transfer); });
+  }
+};
+// Same signature as processPixels, but returns a promise; small images stay on the main thread
+async function processParallel(src, dst, w, h, p, sharpScale = 1, frame = null) {
+  Pool.init();
+  const n = Pool.workers.length;
+  if (n < 2 || w * h < 250000 || h < n * 4) { processPixels(src, dst, w, h, p, sharpScale, frame); return; }
+  const base = frame || { fw: w, fh: h, ox: 0, oy: 0 };
+  const row = w * 4, per = Math.ceil(h / n);
+  const pSend = Object.assign({}, p, { lut: null });
+  const lut = p.lut || null;
+  const parts = [];
+  for (let i = 0; i < n; i++) {
+    const y0 = i * per, y1 = Math.min(h, y0 + per);
+    if (y0 >= y1) break;
+    const a = Math.max(0, y0 - 1), b = Math.min(h, y1 + 1); // one extra row each side for sharpening
+    parts.push({ i, y0, y1, a, b, buf: src.slice(a * row, b * row).buffer });
+  }
+  try {
+    await Promise.all(parts.map((pt) => {
+      const msg = { buf: pt.buf, w, h: pt.b - pt.a, p: pSend, sharpScale, frame: { fw: base.fw, fh: base.fh, ox: base.ox, oy: base.oy + pt.a } };
+      if (lut) {
+        msg.lutKey = lut.key || 'lut';
+        if (!Pool.luts[pt.i].has(msg.lutKey)) { msg.lutData = lut.data; msg.lutSize = lut.size; Pool.luts[pt.i].add(msg.lutKey); }
+      }
+      return Pool.send(pt.i, msg, [pt.buf]).then((buf) => {
+        const out = new Uint8ClampedArray(buf);
+        dst.set(out.subarray((pt.y0 - pt.a) * row, (pt.y1 - pt.a) * row), pt.y0 * row);
+      });
+    }));
+  } catch (e) { processPixels(src, dst, w, h, p, sharpScale, frame); }
 }
 
 /* =========================================================
@@ -1473,15 +1543,24 @@ const view = $('view');
 const vctx = view.getContext('2d');
 let renderQueued = false, lastRender = null, showingAlt = false;
 
+// One render at a time; changes made meanwhile are drawn right after (always the latest state)
+let rendering = false, renderAgain = false;
 function requestRender() {
+  if (rendering) { renderAgain = true; return; }
   if (renderQueued) return;
   renderQueued = true;
   requestAnimationFrame(async () => {
     renderQueued = false;
     const item = cur();
     if (!item) return;
-    if (!item.preview) { showBusy(true); await ensurePreview(item); showBusy(false); }
-    renderNow(item);
+    rendering = true;
+    try {
+      if (!item.preview) { showBusy(true); await ensurePreview(item); showBusy(false); }
+      await renderNow(item);
+    } finally {
+      rendering = false;
+      if (renderAgain) { renderAgain = false; requestRender(); }
+    }
   });
 }
 
@@ -1505,18 +1584,16 @@ function geoSource(item, full, low) {
 }
 function dropCaches(item) { item.gc = null; item.previewLow = null; item.cmpKey = null; item.cmpCache = null; }
 
-function renderItemData(item, full, low) {
-  const c = geoSource(item, full, low);
-  const src = c.data;
-  if (!c.out) c.out = new ImageData(src.width, src.height);
-  processPixels(src.data, c.out.data, src.width, src.height, effectiveParams(item.edits), (src.width / item.w) * (low ? 2 : 1));
-  return c.out;
-}
 
-function renderNow(item) {
+async function renderNow(item) {
   if (tab === 'magic' && !item.hpPending && !stroke) clearMagicLayer();
   const low = settings.fastDrag && !!pending && item.preview.width * item.preview.height > 600000;
-  const data = renderItemData(item, tab === 'crop', low);
+  const c = geoSource(item, tab === 'crop', low);
+  const src = c.data;
+  if (!c.out) c.out = new ImageData(src.width, src.height);
+  const data = c.out;
+  await processParallel(src.data, data.data, src.width, src.height, effectiveParams(item.edits), (src.width / item.w) * (low ? 2 : 1));
+  if (cur() !== item) return;
   lastRender = data;
   if (!showingAlt) putView(data);
   if (tab === 'crop') layoutCrop();
@@ -1699,7 +1776,7 @@ async function renderDetail() {
   const ctx = g.getContext('2d');
   const d = ctx.getImageData(0, 0, ow, oh);
   const FW = ow / (x1 - x0), FH = oh / (y1 - y0);
-  processPixels(d.data, d.data, ow, oh, effectiveParams(item.edits), ow / regW, { fw: FW, fh: FH, ox: x0 * FW, oy: y0 * FH });
+  await processParallel(d.data, d.data, ow, oh, effectiveParams(item.edits), ow / regW, { fw: FW, fh: FH, ox: x0 * FW, oy: y0 * FH });
   if (token !== detailToken || showingAlt) return;
   detail.width = ow; detail.height = oh;
   detail.getContext('2d').putImageData(d, 0, 0);
@@ -1719,8 +1796,11 @@ async function showAlt() {
     if (!showingAlt) return;
     const key = JSON.stringify(other.edits) + other.preview.width;
     if (other.cmpKey !== key) {
-      const d = renderItemData(other, false, false);
-      other.cmpCache = new ImageData(new Uint8ClampedArray(d.data), d.width, d.height);
+      const gs = geoSource(other, false, false).data;
+      const out = new ImageData(gs.width, gs.height);
+      await processParallel(gs.data, out.data, gs.width, gs.height, effectiveParams(other.edits), gs.width / other.w);
+      if (!showingAlt) return;
+      other.cmpCache = out;
       other.cmpKey = key;
     }
     putView(other.cmpCache);
@@ -3182,7 +3262,7 @@ async function renderFull(item, fmt, quality) {
   if (src !== bmp) src.width = src.height = 1;
   const ctx = g.getContext('2d');
   const d = ctx.getImageData(0, 0, g.width, g.height);
-  processPixels(d.data, d.data, g.width, g.height, effectiveParams(item.edits), 1);
+  await processParallel(d.data, d.data, g.width, g.height, effectiveParams(item.edits), 1);
   ctx.putImageData(d, 0, 0);
   let blob = await new Promise((res) => g.toBlob(res, MIME[fmt], quality / 100));
   if (!blob) throw new Error('Encoding failed');

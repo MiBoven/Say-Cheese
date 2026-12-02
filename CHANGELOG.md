@@ -1,5 +1,10 @@
 # Changelog
 
+### 0.9.0 — 2026-12-02 — Multi-core processing
+- Image processing is split into stripes and runs on all CPU cores (worker pool, up to 8) — much smoother sliders, especially with "Original" preview resolution, and faster export and zoom detail
+- Results are bit-identical to the previous single-thread processing
+- Preview renders one at a time and always shows the newest slider value
+
 ### 0.8.0 — 2026-12-01 — Magic Eraser
 - New Magic tab with the Magic Eraser: tap or paint to remove spots, dust, cables etc.; filled from the surroundings (patch-based, in a background worker), non-destructive, undoable, recomputed at full size on export
 - Brush size scale; one finger paints / two fingers zoom; mouse: left paints, right or Space+drag moves, Alt+wheel changes the brush
