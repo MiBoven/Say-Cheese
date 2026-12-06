@@ -1,5 +1,12 @@
 # Changelog
 
+### 0.11.0 — 2026-12-07 — Smart Auto
+- New Smart Auto: white balance from near-grey areas (partly), faces first for exposure, gentle highlights, shadows for faces in the shade, contrast against a grey veil, result checked on a small copy
+- Golden light and sunsets are recognised (also from the time of day in the camera data) and the warmth is kept and boosted
+- Blue skies stay blue and bright, skin is protected from burning out and turning red, less tint correction on green scenes
+- All auto profiles use the same analysis and only add their own character; suggestion recognises sunsets more reliably
+- Adjust buttons show their value (e.g. "Shadows +13") instead of a dot
+
 ### 0.10.0 — 2026-12-06 — Scopes, match, white balance picker
 - Scopes in the Adjust tab: histogram (drag to change Shadows / Exposure / Highlights), waveform, RGB parade, vectorscope with skin-tone line
 - Match to reference: this photo or all photos, choose Light / Colour / Saturation and strength; reference via long press → Set as reference (REF), otherwise the VS photo

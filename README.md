@@ -25,7 +25,7 @@ A privacy-friendly photo editor that runs entirely in your browser. Adjust light
 - A short **hint under the scale** explains what the current tool does (e.g. Highlights: changes only the bright areas). **Saturation** changes all colours evenly, **Vibrance** is the smart version that boosts dull colours most and spares skin tones
 - The preview stays **sharp while dragging** (full preview resolution). On slow phones you can switch on "Fast preview while dragging" in Settings
 - **Load profile (.xmp)**: applies the values of a settings file to the current photo — a Say Cheese `.xmp` exactly, a Lightroom/Camera Raw preset approximately
-- Tools that are in use show a dot in their chip
+- Tools that are in use show their **value on the button** (e.g. `Shadows +13`), so you see at a glance what has been changed
 - **Filters put their values into the sliders** (like Auto): choosing "Warm" shows Temperature +25 and Vibrance +10 in the Adjust tab; the strength scale scales that part. Only what has no slider — black & white, sepia, colour toning of shadows/highlights and imported LUTs — stays as the filter's "look". Switching filters removes the old filter's part; **your own slider values always stay** (sliders = your values + filter + auto)
 - **Filters**: Vivid, Punch, Warm, Golden, Cool, Matte, Vintage, Cinema, Mono, Noir, Sepia — each with a strength scale; previews show your photo with your adjustments
 - **Own filters**: "Save current look as filter" stores the current light/color/filter look (marked with ★, name pre-filled as `Cheese 01`, `Cheese 02`, …); they stay in this browser and can be deleted again
@@ -58,11 +58,23 @@ Ideas taken from Lightroom/Camera Raw, Photoshop and DaVinci Resolve:
 - **Clipping warning** (button on the photo): pure white areas (no detail left) red, pure black areas blue; areas where one colour channel is maxed out light red
 
 ### Auto profiles
-At the top of the **Adjust** tab — the section can be folded (open by default, the app remembers your choice). Each photo is **analysed** (brightness distribution, clipped highlights/shadows, colour cast of near-grey areas, colourfulness, skin tones — measured after removing the cast, so a yellow lamp isn't taken for skin) and the chosen profile **sets the normal sliders** — you see what it did and can fine-tune or undo it.
+At the top of the **Adjust** tab — the section can be folded (open by default, the app remembers your choice). Each photo is **analysed** and the chosen profile **sets the normal sliders** — you see what it did and can fine-tune or undo it.
+
+**Smart Auto** (since 0.11.0) works like a careful photographer, step by step:
+1. **White balance** from bright near-grey areas, only partly, so the light keeps its character. A blue sky is never warmed away, and lots of grass doesn't count as a green cast
+2. **Golden light / sunset** is recognised (warm bright sky, or evening/morning time from the camera data) — then the warmth is **kept and boosted** (warmer, a bit more colour and contrast, the sun stays bright) instead of being corrected
+3. **Exposure**: faces first (skin brightness, measured after removing the colour cast), otherwise the mid-tones. Dark silhouettes against a bright sky stay dark, underexposed photos are lifted more, sunny sky photos stay bright. Bright spots on skin are protected
+4. **Highlights** only where larger areas burn out — gently, so a bright sky stays bright. **Shadows** lift crushed dark areas and faces in the shade
+5. **Contrast** for flat photos, and to balance pulled highlights/lifted shadows so no grey veil appears
+6. **Colour**: dull photos get a little more, very colourful ones are tamed, a blue sky a little bluer, skin is protected from turning red
+7. **Sharpening** depends on noise: less at high ISO
+8. Finally the result is **checked on a small copy**: if skin or larger areas would burn out, exposure is reduced
+
+All other profiles use the same analysis and only add their own character:
 
 | Profile | Character |
 |---|---|
-| Auto | balanced all-round correction |
+| Auto | Smart Auto as described above |
 | Sunny | keeps highlights, a touch of warmth, crisp |
 | Cloudy | warmer, more contrast and colour |
 | Indoor | stronger white balance, lifts shadows |
@@ -71,14 +83,13 @@ At the top of the **Adjust** tab — the section can be folded (open by default,
 | Portrait | gentle on skin tones, softer contrast, little sharpening |
 | Night | stays dark, protects lights, hardly sharpens (noise) |
 | Backlight | strong shadow lift + highlight recovery |
-| Sunset | keeps the colours (no white balance), warm and saturated |
+| Sunset | always treats the light as golden: keeps and boosts the warmth |
 | Nature | richer greens, crisp |
-| Snow & Beach | brightens, removes blue cast so snow/sand look white |
+| Snow & Beach | keeps bright scenes bright, neutral white |
 | City | punchy contrast and detail, neutral colours |
 | Document | bright white paper, high contrast, desaturated |
 
-- Tuned to be calmer since 0.6.0 (it tended to be too bright and too colourful): brightening is applied more cautiously, colour boosts are smaller
-- Good photos are left (almost) alone — small deviations aren't "corrected"
+- Tuned on real photos with very different light (sunset, backlight, shade, blue sky, underexposed evening): good photos are left (almost) alone
 - **Suggestion (✦)**: camera data (flash, ISO, shutter speed, time of day) and the analysis mark a fitting profile; tap the hint to apply it. Nothing is applied automatically
 - **Auto strength** (0–150 %) scales only the profile's part — your own slider tweaks stay
 - **Apply to all photos**: every photo is analysed on its own (unlike copy/paste of fixed values)

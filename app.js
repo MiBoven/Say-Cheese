@@ -3,7 +3,7 @@
  */
 'use strict';
 
-const APP_VERSION = '0.10.0';
+const APP_VERSION = '0.11.0';
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const clone = (o) => JSON.parse(JSON.stringify(o));
@@ -2454,10 +2454,11 @@ function updateChipDots() {
   const it = cur();
   $('adjChips').querySelectorAll('.chip').forEach((b) => {
     b.classList.toggle('active', b.dataset.k === adjTool);
-    const has = it && it.edits.adj[b.dataset.k];
-    let dot = b.querySelector('.dot');
-    if (has && !dot) { dot = document.createElement('span'); dot.className = 'dot'; b.appendChild(dot); }
-    if (!has && dot) dot.remove();
+    const v = it ? it.edits.adj[b.dataset.k] : 0;
+    let cv = b.querySelector('.cv');
+    if (v && !cv) { cv = document.createElement('span'); cv.className = 'cv'; b.appendChild(cv); }
+    if (v) cv.textContent = fmtSigned(v);
+    else if (cv) cv.remove();
   });
 }
 function syncAdjust() {
@@ -2476,24 +2477,26 @@ $('resetAdjBtn').addEventListener('click', () => editOnce((ed) => { ed.auto = nu
 /* =========================================================
  * Auto profiles — analyse each photo, then set the sliders
  * ======================================================= */
-// mid: target brightness · wb: how much of a colour cast is removed · warm: extra warmth
-// spread: target tonal range · sat: target colourfulness · sh: max shadow lift
-// hl: highlight recovery factor · sharp/vig: base sharpening/vignette · skin: protect skin tones
+// Smart Auto (0.11.0): every profile runs the same analysis and only adds its own character.
+// wb: how much of a colour cast is removed · warm: extra warmth · exp: exposure bias · maxExp: brightening limit
+// sh/hl: shadow lift / highlight recovery factor · con/vib/sat: extra contrast / vibrance / saturation
+// sharp/vig: base sharpening / vignette · mood: 'force' = always keep and boost warm golden light, 'off' = never
+// skin: skin brightness target · bright: keep bright scenes bright (snow, paper)
 const AUTO_PROFILES = [
-  { id: 'auto', name: 'Auto', mid: 0.42, wb: 0.85, warm: 0, spread: 0.78, sat: 0.22, sh: 30, hl: 1, sharp: 12 },
-  { id: 'sunny', name: 'Sunny', mid: 0.44, wb: 0.5, warm: 3, spread: 0.80, sat: 0.25, sh: 25, hl: 1.2, sharp: 12 },
-  { id: 'cloudy', name: 'Cloudy', mid: 0.44, wb: 0.5, warm: 10, spread: 0.78, sat: 0.25, sh: 22, hl: 0.8, sharp: 12 },
-  { id: 'indoor', name: 'Indoor', mid: 0.42, wb: 0.85, warm: 3, spread: 0.74, sat: 0.21, sh: 30, hl: 1, sharp: 8 },
-  { id: 'lamp', name: 'Indoor + Lamp', mid: 0.41, wb: 0.6, warm: 6, spread: 0.74, sat: 0.20, sh: 25, hl: 1, sharp: 8 },
-  { id: 'food', name: 'Food', mid: 0.46, wb: 0.7, warm: 8, spread: 0.78, sat: 0.28, sh: 25, hl: 1, sharp: 15, vig: 8 },
-  { id: 'portrait', name: 'Portrait', mid: 0.45, wb: 0.75, warm: 5, spread: 0.70, sat: 0.20, sh: 25, hl: 1, sharp: 6, vig: 8, skin: 1 },
-  { id: 'night', name: 'Night', mid: 0.30, wb: 0.4, warm: 0, spread: 0.80, sat: 0.20, sh: 15, hl: 1.4, sharp: 4, maxExp: 35 },
-  { id: 'backlight', name: 'Backlight', mid: 0.44, wb: 0.6, warm: 0, spread: 0.70, sat: 0.22, sh: 60, hl: 1.5, sharp: 10 },
-  { id: 'sunset', name: 'Sunset', mid: 0.38, wb: 0, warm: 10, spread: 0.82, sat: 0.30, sh: 12, hl: 1.3, sharp: 10 },
-  { id: 'nature', name: 'Nature', mid: 0.43, wb: 0.5, warm: 3, spread: 0.80, sat: 0.26, sh: 25, hl: 1, sharp: 15 },
-  { id: 'snow', name: 'Snow & Beach', mid: 0.58, wb: 0.85, warm: 0, spread: 0.78, sat: 0.22, sh: 18, hl: 1.2, sharp: 10 },
-  { id: 'city', name: 'City', mid: 0.41, wb: 0.6, warm: 0, spread: 0.82, sat: 0.20, sh: 25, hl: 1.1, sharp: 18 },
-  { id: 'document', name: 'Document', mid: 0.62, wb: 1, warm: 0, spread: 0.92, sat: 0.18, sh: 40, hl: 0.6, sharp: 30 }
+  { id: 'auto', name: 'Auto' },
+  { id: 'sunny', name: 'Sunny', hl: 1.1, con: 4, vib: 5 },
+  { id: 'cloudy', name: 'Cloudy', warm: 8, con: 6, vib: 8 },
+  { id: 'indoor', name: 'Indoor', sh: 1.2, sharp: 6 },
+  { id: 'lamp', name: 'Indoor + Lamp', wb: 0.6, warm: 4, sharp: 6 },
+  { id: 'food', name: 'Food', warm: 6, exp: 4, vib: 10, con: 4, sharp: 12, vig: 8 },
+  { id: 'portrait', name: 'Portrait', skin: 0.46, vib: -4, sharp: 4, vig: 6 },
+  { id: 'night', name: 'Night', wb: 0.5, exp: -8, maxExp: 25, sh: 0.6, hl: 1.3, sharp: 3, mood: 'off' },
+  { id: 'backlight', name: 'Backlight', sh: 1.8, hl: 1.3 },
+  { id: 'sunset', name: 'Sunset', mood: 'force' },
+  { id: 'nature', name: 'Nature', con: 5, vib: 12, sharp: 12 },
+  { id: 'snow', name: 'Snow & Beach', exp: 10, bright: 1, mood: 'off' },
+  { id: 'city', name: 'City', con: 8, vib: -2, sharp: 14 },
+  { id: 'document', name: 'Document', exp: 20, con: 20, sat: -10, sh: 1.5, sharp: 25, bright: 1, mood: 'off' }
 ];
 const AUTO_KEYS = ['exposure', 'contrast', 'highlights', 'shadows', 'saturation', 'vibrance', 'temperature', 'tint', 'sharpness', 'vignette'];
 let ownAutos = [];
@@ -2506,99 +2509,170 @@ function nextCheeseName() {
   return 'Cheese ' + pad(n + 1);
 }
 
-// Image statistics of the (cropped) photo, from its 200 px copy
+// Light and colour statistics of RGBA pixels
+function autoStats(d) {
+  const n = Math.max(1, d.length / 4);
+  const hist = new Uint32Array(256);
+  const L = new Float32Array(n), S = new Float32Array(n);
+  let sumL = 0, sumSat = 0, clipHi = 0, clipLo = 0, green = 0, brightNeutral = 0, warmBright = 0, blueSky = 0;
+  for (let i = 0, k = 0; i < d.length; i += 4, k++) {
+    const r = d[i] / 255, g = d[i + 1] / 255, b = d[i + 2] / 255;
+    const l = 0.2126 * r + 0.7152 * g + 0.0722 * b, mx = Math.max(r, g, b), mn = Math.min(r, g, b), s = mx - mn;
+    L[k] = l; S[k] = s; sumL += l; sumSat += s;
+    hist[Math.min(255, (l * 255) | 0)]++;
+    if (mx >= 0.985) clipHi++;
+    if (mx <= 0.02) clipLo++;
+    if (g > r * 1.08 && g > b * 1.02 && s > 0.1) green++;
+    if (l > 0.7 && s < 0.12) brightNeutral++;
+    if (l > 0.6 && r > b * 1.5 && s > 0.25) warmBright++;           // sunset sky, golden light
+    if (l > 0.45 && b > r * 1.15 && b >= g && s > 0.08) blueSky++;   // blue sky
+  }
+  const pct = (q) => { let a = 0; for (let i = 0; i < 256; i++) { a += hist[i]; if (a >= q * n) return i / 255; } return 1; };
+  // neutral reference: the brighter half of the low-saturation pixels (white-patch-ish)
+  const neu = [];
+  for (let k = 0; k < n; k++) if (S[k] < 0.14 && L[k] > 0.3 && L[k] < 0.96) neu.push(k);
+  neu.sort((a, b) => L[b] - L[a]);
+  const take = neu.slice(0, Math.max(1, neu.length >> 1));
+  let nr = 0, ng = 0, nb = 0;
+  for (const k of take) { nr += d[k * 4]; ng += d[k * 4 + 1]; nb += d[k * 4 + 2]; }
+  const neutralFrac = neu.length / n;
+  const neutral = neutralFrac > 0.01 ? { r: nr / take.length / 255, g: ng / take.length / 255, b: nb / take.length / 255 } : null;
+  // skin, checked after removing the neutral cast, so a yellow lamp or a beige tarp is not taken for skin
+  const kr = neutral ? neutral.g / Math.max(0.01, neutral.r) : 1, kb = neutral ? neutral.g / Math.max(0.01, neutral.b) : 1;
+  const skinL = [];
+  let skinClip = 0;
+  for (let k = 0; k < n; k++) {
+    const i = k * 4, R = d[i] * kr, G = d[i + 1], B = d[i + 2] * kb;
+    if (!(R > 50 && R > G && G > B)) continue;
+    const mx = R, mn = B, sat = (mx - mn) / 255;
+    const hue = 60 * ((G - B) / (mx - mn));
+    const rg = R / Math.max(1, G);
+    if (hue >= 4 && hue <= 32 && sat > 0.15 && sat < 0.55 && rg > 1.08 && rg < 1.7 && L[k] > 0.08 && L[k] < 0.85) {
+      skinL.push(L[k]);
+      if (Math.max(d[i], d[i + 1], d[i + 2]) >= 250) skinClip++;
+    }
+  }
+  skinL.sort((a, b) => a - b);
+  const sq = (q) => skinL.length ? skinL[Math.min(skinL.length - 1, Math.floor(skinL.length * q))] : null;
+  return {
+    p1: pct(0.01), p5: pct(0.05), p25: pct(0.25), p50: pct(0.5), p75: pct(0.75), p95: pct(0.95), p99: pct(0.99),
+    mean: sumL / n, sat: sumSat / n, clipHi: clipHi / n, clipLo: clipLo / n,
+    neutral, cast: neutral, green: green / n, brightNeutral: brightNeutral / n,
+    warmBright: warmBright / n, blueSky: blueSky / n,
+    skin: skinL.length / n, skinMed: sq(0.5), skinP90: sq(0.9), skinP98: sq(0.98), skinClip: skinL.length ? skinClip / skinL.length : 0
+  };
+}
+
+// Statistics of the (cropped, cleaned-up) photo, from its small copy
 function analyze(item) {
   const key = JSON.stringify(item.edits.geo) + healKey(item);
   if (item.anaKey === key) return item.ana;
   const sm = healedSmall(item);
   const g = drawGeometry(sm, sm.width, sm.height, item.edits.geo);
-  const d = g.getContext('2d').getImageData(0, 0, g.width, g.height).data;
-  const hist = new Uint32Array(256);
-  let n = 0, sumL = 0, sumSat = 0, hi = 0, lo = 0, skin = 0, green = 0, brightNeutral = 0;
-  let nr = 0, ng = 0, nb = 0, nn = 0, mr = 0, mg = 0, mb = 0, mn = 0;
-  for (let i = 0; i < d.length; i += 4) {
-    if (d[i + 3] < 128) continue;
-    const R = d[i], G = d[i + 1], B = d[i + 2];
-    const r = R / 255, gg = G / 255, b = B / 255;
-    const L = 0.2126 * r + 0.7152 * gg + 0.0722 * b;
-    const mx = Math.max(r, gg, b), mi = Math.min(r, gg, b), sat = mx - mi;
-    hist[Math.min(255, (L * 255) | 0)]++;
-    n++; sumL += L; sumSat += sat;
-    if (L > 0.98) hi++;
-    if (L < 0.02) lo++;
-    if (L > 0.15 && L < 0.9) {
-      mr += r; mg += gg; mb += b; mn++;
-      if (sat < 0.3) { nr += r; ng += gg; nb += b; nn++; }
-    }
-  }
-  n = n || 1;
-  const pct = (q) => { let acc = 0; const t = q * n; for (let i = 0; i < 256; i++) { acc += hist[i]; if (acc >= t) return i / 255; } return 1; };
-  const useNeutral = nn > n * 0.03;
-  const cast = useNeutral ? { r: nr / nn, g: ng / nn, b: nb / nn } : mn ? { r: mr / mn, g: mg / mn, b: mb / mn } : null;
-  // second pass on cast-neutralised colours, so a yellow lamp isn't mistaken for skin
-  const kr = cast ? cast.g / Math.max(0.01, cast.r) : 1, kb = cast ? cast.g / Math.max(0.01, cast.b) : 1;
-  for (let i = 0; i < d.length; i += 4) {
-    if (d[i + 3] < 128) continue;
-    const R = Math.min(255, d[i] * kr), G = d[i + 1], B = Math.min(255, d[i + 2] * kb);
-    const mx = Math.max(R, G, B), mi = Math.min(R, G, B), sat = (mx - mi) / 255;
-    const L = (0.2126 * R + 0.7152 * G + 0.0722 * B) / 255;
-    if (R > 95 && G > 40 && B > 20 && R > G && R > B && R - G > 15 && R - B > 30 && sat < 0.65 && L > 0.2 && L < 0.88) skin++;
-    if (G > R * 1.08 && G > B * 1.02 && sat > 0.1) green++;
-    if (L > 0.7 && sat < 0.12) brightNeutral++;
-  }
-  item.ana = {
-    p1: pct(0.01), p5: pct(0.05), p25: pct(0.25), p50: pct(0.5), p95: pct(0.95), p99: pct(0.99),
-    mean: sumL / n, sat: sumSat / n, clipHi: hi / n, clipLo: lo / n,
-    cast, skin: skin / n, green: green / n, brightNeutral: brightNeutral / n
-  };
+  const img = g.getContext('2d').getImageData(0, 0, g.width, g.height);
+  item.ana = autoStats(img.data);
+  item.ana.pix = img; // kept to check the result
   item.anaKey = key;
   return item.ana;
 }
 
+// tone curve of the exposure slider, and the exposure that moves brightness `from` to `to`
+const expCurve = (L, e) => { const m = Math.pow(2, (e / 100) * 1.5); return (L * m) / (1 + (m - 1) * L); };
+const expFor = (from, to) => { from = clamp(from, 0.02, 0.98); to = clamp(to, 0.02, 0.98); return (Math.log2((to * (1 - from)) / (from * (1 - to))) / 1.5) * 100; };
+
 // Full-strength slider values for a built-in profile
 function computeAuto(pr, st, info) {
-  const curve = (L, e) => { const m = Math.pow(2, (e / 100) * 1.5); return (L * m) / (1 + (m - 1) * L); };
-  const out = {};
-  // white balance: neutralise the cast of near-grey pixels (partly, per profile)
-  let temperature = 0, tint = 0;
-  const c = st.cast;
-  if (c && c.r > 0.01 && c.b > 0.01 && c.g > 0.01) {
-    const t = clamp(((c.b - c.r) / (0.2 * (c.r + c.b))) * 100, -100, 100) * pr.wb;
-    const r2 = c.r * (1 + 0.2 * t / 100), b2 = c.b * (1 - 0.2 * t / 100);
-    tint = clamp(((1 - (r2 + b2) / 2 / c.g) / 0.12) * 100, -40, 40) * pr.wb * 0.8;
-    temperature = t;
+  const P = Object.assign({ wb: 1, warm: 0, exp: 0, sh: 1, hl: 1, con: 0, vib: 0, sat: 0, sharp: 8, vig: 0, skin: 0.42 }, pr);
+  const a = { exposure: 0, contrast: 0, highlights: 0, shadows: 0, saturation: 0, vibrance: 0, temperature: 0, tint: 0, sharpness: 0, vignette: 0 };
+  // golden light / sunset: keep it, and (like a photographer would) make it a bit stronger
+  const dt = Exif.parseDate(info && info.date), hour = dt ? dt.getHours() : -1;
+  let mood = clamp((st.warmBright - 0.03) / 0.06, 0, 1);
+  if (mood < 0.6 && st.warmBright > 0.02 && (hour >= 17 && hour <= 21 || hour >= 5 && hour <= 7)) mood = 0.6; // evening / morning light
+  mood *= clamp(1 - st.blueSky * 4, 0, 1); // a colourful tent under a blue sky is no sunset
+  if (P.mood === 'force') mood = Math.max(mood, 0.8);
+  if (P.mood === 'off') mood = 0;
+  // 1. white balance from bright near-neutral areas — partly, so the light keeps its character
+  if (st.neutral && mood < 0.5) {
+    const c = st.neutral, k = P.wb * (1 - mood);
+    let t = clamp(((c.b - c.r) / (0.2 * (c.r + c.b))) * 100, -50, 50) * 0.7 * k;
+    const A = c.r * (1 + 0.2 * t / 100);
+    let ti = clamp(((c.g - A) / (0.04 * A + 0.12 * c.g)) * 100, -25, 25) * 0.4 * k;
+    if (st.green > 0.2) ti *= 0.5; // lots of grass/trees: green is real, not a cast
+    if (st.blueSky > 0.15) { t = Math.min(t, 0); ti = 0; } // a blue sky is meant to be blue, don't warm it away
+    if (Math.abs(t) > 3) a.temperature = t;
+    if (Math.abs(ti) > 5) a.tint = ti;
   }
-  if (st.skin > 0.08) { temperature *= 0.85; tint *= 0.7; } // gentler on skin tones
-  temperature += pr.warm;
-  // exposure: bring the mid-tones to the profile's target
-  const Lref = clamp(0.5 * st.p50 + 0.5 * st.mean, 0.02, 0.98);
-  const m = (pr.mid * (1 - Lref)) / (Lref * (1 - pr.mid));
-  // small deviations are left alone (a good photo should stay as it is)
-  const calm = (diff, zone) => Math.min(1, Math.max(0, (Math.abs(diff) - zone * 0.4) / zone));
-  // brightening is applied more cautiously than darkening (auto tended to be too bright)
-  const raw = (Math.log2(m) / 1.5) * 100 * calm(Lref - pr.mid, 0.14);
-  const exposure = clamp(raw * (raw > 0 ? 0.6 : 0.8), -60, pr.maxExp || 45);
-  // highlights & shadows
-  const p99 = curve(st.p99, exposure), p5 = curve(st.p5, exposure), p95 = curve(st.p95, exposure);
-  let highlights = 0;
-  if (st.clipHi > 0.01 || p99 > 0.97) highlights = -clamp((st.clipHi * 600 + Math.max(0, p99 - 0.9) * 200) * pr.hl, 0, 70);
-  let shadows = 0;
-  if (p5 < 0.08) shadows = clamp((0.08 - p5) * 500 + st.clipLo * 300, 0, pr.sh);
-  if (pr.id === 'backlight') shadows = Math.max(shadows, clamp((0.35 - curve(st.p25, exposure)) * 200, 0, pr.sh));
-  // contrast towards the profile's tonal range
-  const sd = pr.spread - (p95 - p5);
-  const contrast = clamp(sd * 80 * calm(sd, 0.12), -25, 30);
-  // colourfulness
-  const deficit = pr.sat - st.sat;
-  const cs = calm(deficit, 0.06);
-  let vibrance = clamp(deficit * 120 * cs, -25, 25), saturation = clamp(deficit * 30 * cs, -10, 6);
-  if (st.skin > 0.08 || pr.skin) { vibrance *= 0.6; saturation = Math.min(saturation, 5); }
-  // sharpening depends on noise (ISO)
+  a.temperature += P.warm + 22 * mood;
+  // 2. exposure: faces first, otherwise the mid-tones; dark silhouettes against a bright sky stay dark
+  const silhouette = st.p95 > 0.7 && st.p50 < 0.22 && st.warmBright + st.clipHi > 0.05;
+  const under = !silhouette && st.p50 < 0.16 && st.p95 < 0.65;
+  const hasSkin = st.skin > 0.02 && st.skinMed != null && !silhouette; // faces large enough to matter
+  let exp = 0;
+  if (hasSkin) {
+    if (st.skinMed < P.skin - 0.04) exp = expFor(st.skinMed, P.skin) * 0.5;
+    else if (st.skinMed > 0.72) exp = expFor(st.skinMed, 0.65) * 0.8;
+  } else {
+    const mid = 0.5 * st.p50 + 0.5 * (st.p25 + st.p75) / 2;
+    if (under) exp = expFor(st.p50, 0.24);
+    else if (mid < 0.38 && !silhouette) exp = expFor(mid, 0.42) * 0.6;
+    else if (mid < 0.5 && !silhouette) exp = expFor(mid, 0.53) * 0.5;
+    if (st.blueSky > 0.2 && st.p99 < 0.9 && st.clipHi < 0.01) exp = Math.max(exp, Math.min(12, expFor(st.p99, 0.92) * 0.5)); // sunny sky photos stay bright
+    else if (mid > 0.72 && !P.bright) exp = expFor(mid, 0.64) * 0.8;
+  }
+  exp += P.exp + 4 * mood;
+  let maxExp = P.maxExp != null ? P.maxExp : under ? 60 : silhouette || mood > 0.5 ? 15 : 35;
+  if (hasSkin && st.skinP98 < 0.82) maxExp = Math.min(maxExp, Math.max(0, expFor(st.skinP98, 0.82))); // bright spots on skin must not burn out
+  a.exposure = clamp(exp, -40, maxExp);
+  // 3. highlights only where larger areas burn out — gently, a bright sky should stay bright
+  const p99 = expCurve(st.p99, a.exposure);
+  if (st.clipHi > 0.004 || p99 > 0.97) {
+    let hl = clamp((st.clipHi * 800 + Math.max(0, p99 - 0.97) * 200) * P.hl, 0, under ? 45 : 30);
+    if (st.blueSky > 0.12 && st.clipHi < 0.02) hl = Math.min(hl, 15);
+    hl = hl * (1 - mood) + Math.min(hl, 15) * mood; // the sun belongs to a sunset
+    a.highlights = -hl;
+  }
+  // shadows when the dark part is crushed, and for faces in the shade
+  const p5 = expCurve(st.p5, a.exposure), p25 = expCurve(st.p25, a.exposure);
+  let sh = 0;
+  if (p5 < 0.05) sh += (0.05 - p5) * 400;
+  if (p25 < 0.2) sh += (0.2 - p25) * 220;
+  if (hasSkin && st.skinMed < 0.35) sh += (0.35 - st.skinMed) * 120;
+  if (silhouette) sh *= 0.5;
+  a.shadows = clamp(sh * P.sh, 0, under || P.sh > 1 ? 65 : 50);
+  // 4. contrast: flat photos get some; pulling highlights and lifting shadows is balanced so no grey veil appears
+  const spread = expCurve(st.p95, a.exposure) - p5;
+  if (spread < 0.6) a.contrast = clamp((0.62 - spread) * 60, 0, 15);
+  a.contrast += Math.max(0, -a.highlights - 10) * 0.2 + Math.max(0, a.shadows - 20) * 0.1 + P.con + 8 * mood;
+  // 5. colour: lift dull photos, tame very colourful ones, a blue sky gets a little more blue
+  if (st.sat < 0.1) a.vibrance = clamp((0.13 - st.sat) * 200, 0, 15);
+  else if (st.sat > 0.3 && mood < 0.5) a.vibrance = -clamp((st.sat - 0.3) * 80, 0, 12);
+  if (st.blueSky > 0.1) a.vibrance += 6;
+  a.vibrance += P.vib + 14 * mood;
+  a.saturation = P.sat + 8 * mood;
+  if (st.skin > 0.05) { a.vibrance = Math.min(a.vibrance, 4); if (a.temperature > 0 && mood < 0.5) a.temperature *= 0.5; } // no red faces
+  // 6. sharpening depends on noise (ISO)
   const iso = (info && info.iso) || 0;
-  const sharpness = iso >= 3200 ? 3 : iso >= 1600 ? Math.min(pr.sharp, 6) : pr.sharp;
-  Object.assign(out, { exposure, contrast, highlights, shadows, saturation, vibrance, temperature, tint, sharpness, vignette: pr.vig || 0 });
-  for (const k in out) out[k] = Math.round(out[k]);
-  return out;
+  a.sharpness = iso >= 3200 ? 3 : iso >= 1600 ? Math.min(P.sharp, 5) : iso >= 800 ? Math.min(P.sharp, 6) : P.sharp;
+  a.vignette = P.vig;
+  for (const k in a) a[k] = Math.round(a[k]);
+  // 7. check the result on the small copy: no burnt skin, no new large burnt areas
+  if (st.pix) {
+    for (let it = 0; it < 3; it++) {
+      const v = autoCheck(st.pix, a);
+      if (a.exposure > 0 && hasSkin && (v.skinClip > 0.02 || (v.skinP98 != null && v.skinP98 > 0.86))) { a.exposure = Math.max(0, a.exposure - 5); continue; }
+      if (a.exposure > 0 && v.clipHi > st.clipHi + 0.02) { a.exposure = Math.max(0, a.exposure - 5); continue; }
+      break;
+    }
+  }
+  return a;
+}
+function autoCheck(img, adj) {
+  const d = new Uint8ClampedArray(img.data);
+  const p = { mono: 0, sepia: 0, splitSh: null, splitHi: null };
+  for (const t of TOOLS) p[t.k] = adj[t.k] || 0;
+  p.sharpness = 0; p.vignette = 0;
+  processPixels(d, d, img.width, img.height, p, 0.4);
+  return autoStats(d);
 }
 
 // Which profile fits? (camera data + image statistics) — only a suggestion
@@ -2608,11 +2682,11 @@ function suggestAuto(item) {
   const warmCast = st.cast ? st.cast.r / Math.max(0.01, st.cast.b) : 1;
   if ((i.iso || 0) >= 1600 || (i.exposure >= 1 / 15 && st.mean < 0.3) || (st.mean < 0.18 && hour >= 0 && (hour >= 20 || hour < 6))) return 'night';
   if (st.brightNeutral > 0.45 && st.mean > 0.55 && st.sat < 0.15) return 'document';
+  if (st.blueSky < 0.1 && (st.warmBright > 0.06 || (hour >= 16 && hour <= 21 && warmCast > 1.3 && st.sat > 0.25))) return 'sunset';
   if (st.clipHi > 0.04 && st.p25 < 0.2) return 'backlight';
   if (st.skin > 0.15) return 'portrait';
   if (i.flash != null && i.flash & 1) return 'indoor';
   if (warmCast > 1.45 && st.mean < 0.5) return 'lamp';
-  if (hour >= 16 && hour <= 21 && warmCast > 1.3 && st.sat > 0.25) return 'sunset';
   if (st.brightNeutral > 0.3 && st.mean > 0.55) return 'snow';
   if (st.green > 0.3) return 'nature';
   if ((i.iso || 999) <= 100 && st.mean > 0.42) return 'sunny';
