@@ -1,5 +1,13 @@
 # Changelog
 
+### 0.10.0 — 2026-12-06 — Scopes, match, white balance picker
+- Scopes in the Adjust tab: histogram (drag to change Shadows / Exposure / Highlights), waveform, RGB parade, vectorscope with skin-tone line
+- Match to reference: this photo or all photos, choose Light / Colour / Saturation and strength; reference via long press → Set as reference (REF), otherwise the VS photo
+- White balance picker: tap something white or grey
+- Clipping warning button on the photo (white red, black blue)
+- Long press opens a photo menu (edit, compare, reference, marks, remove); double-tap still sets VS
+- Fix: after a long press the next tap in the photo row could be ignored
+
 ### 0.9.0 — 2026-12-02 — Multi-core processing
 - Image processing is split into stripes and runs on all CPU cores (worker pool, up to 8) — much smoother sliders, especially with "Original" preview resolution, and faster export and zoom detail
 - Results are bit-identical to the previous single-thread processing

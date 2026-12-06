@@ -50,6 +50,13 @@ A privacy-friendly photo editor that runs entirely in your browser. Adjust light
 - Holding the photo while zoomed shows the original/compare photo at the same zoom and position, and it can be moved too
 - Zoom is reset in the Crop tab
 
+### Scopes, Match & white balance (Adjust tab)
+Ideas taken from Lightroom/Camera Raw, Photoshop and DaVinci Resolve:
+- **Scopes** (foldable, remembered): **Histogram** (red/green/blue + brightness, corner triangles light up on clipping) — **drag in it** like in Lightroom: left third = Shadows, middle = Exposure, right third = Highlights; **Waveform** (brightness across the photo); **RGB Parade** (red, green, blue side by side — equal heights on neutral areas = no colour cast); **Vectorscope** (hue and saturation, with the skin-tone line and colour targets)
+- **Match to reference** (like Photoshop's *Match Color* / Resolve's *Shot Match*): makes the current photo — or **all photos** — look like the reference by setting the normal sliders (Exposure, Contrast, Temperature, Tint, Saturation), step by step on a small copy. Choose what to match (Light, Colour, Saturation) and the strength. The reference is the photo set via long press → **Set as reference** (purple **REF** tag), otherwise the **VS** photo. One undo step, also for "all photos"
+- **White balance picker** (like Lightroom's eyedropper): tap something that should be white or grey — Temperature and Tint are set so that spot becomes neutral
+- **Clipping warning** (button on the photo): pure white areas (no detail left) red, pure black areas blue; areas where one colour channel is maxed out light red
+
 ### Auto profiles
 At the top of the **Adjust** tab — the section can be folded (open by default, the app remembers your choice). Each photo is **analysed** (brightness distribution, clipped highlights/shadows, colour cast of near-grey areas, colourfulness, skin tones — measured after removing the cast, so a yellow lamp isn't taken for skin) and the chosen profile **sets the normal sliders** — you see what it did and can fine-tune or undo it.
 
@@ -90,7 +97,7 @@ At the top of the **Adjust** tab — the section can be folded (open by default,
 - **Press and hold the main photo** to see the original (or the VS photo)
 - **Crop original** (button bottom-left on the photo): when on, the original is shown rotated, straightened and cropped like your edit, so you only compare the colours; when off, the full original is shown. The setting is remembered
 - **Blue dot** = photo has been edited
-- **Long press** a photo in the row (or the 🧀 button in the toolbar) to mark it:
+- **Long press** a photo in the row (or the 🧀 button in the toolbar) opens the **photo menu**: Edit this photo, Compare (VS), Set as reference, the marks below, Remove photo:
   - 🧀 **Needs cheese** — a reminder to come back to it; disappears automatically after your next edit of that photo
   - ✓ **Pleased me** (green) — stays; these photos can be exported on their own
 - Space bar works as "hold" on desktop

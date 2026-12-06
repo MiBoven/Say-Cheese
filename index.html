@@ -88,6 +88,8 @@
         </div>
       </div>
       <div class="badge" id="compareBadge" hidden></div>
+      <button class="clip-btn" id="clipBtn" title="Clipping warning: pure white areas red, pure black areas blue">Clipping</button>
+      <canvas id="clipLayer" hidden></canvas>
       <button class="crop-orig-btn" id="cropOrigBtn" title="When comparing, show the original rotated and cropped like your edit">Crop original</button>
       <button class="zoom-btn" id="zoomBtn" title="Back to full view" hidden>1.0×</button>
       <div class="busy" id="busy" hidden><span></span></div>
@@ -133,6 +135,38 @@
 
   <!-- Adjust -->
   <div class="panel" id="panel-adjust">
+    <details class="auto-block scopes-block" id="scopesBox" open>
+      <summary class="auto-head"><b>Scopes</b> <span id="scopeHint">how light and colour are spread in the photo</span></summary>
+      <div class="seg-mini scope-modes" id="scopeMode">
+        <button type="button" data-mode="hist" class="active">Histogram</button>
+        <button type="button" data-mode="wave">Waveform</button>
+        <button type="button" data-mode="parade">Parade</button>
+        <button type="button" data-mode="vector">Vectorscope</button>
+      </div>
+      <canvas class="scope" id="scope"></canvas>
+      <p class="tool-hint" id="scopeInfo"></p>
+    </details>
+    <details class="auto-block" id="matchBox">
+      <summary class="auto-head"><b>Match</b> <span id="matchHint">make photos look alike</span></summary>
+      <p class="tool-hint" id="matchRef"></p>
+      <div class="match-opts">
+        <label class="check"><input type="checkbox" id="mLight" checked> Light</label>
+        <label class="check"><input type="checkbox" id="mColor" checked> Colour (white balance)</label>
+        <label class="check"><input type="checkbox" id="mSat" checked> Saturation</label>
+      </div>
+      <div class="ruler-block">
+        <div class="ruler-head">
+          <button class="ruler-label" id="matchStrengthLabel" title="Tap to reset">Match strength</button>
+          <span class="ruler-value" id="matchStrengthValue">100</span>
+        </div>
+        <canvas class="ruler" id="matchStrengthRuler"></canvas>
+      </div>
+      <div class="btn-row">
+        <button class="btn small" id="matchBtn">Match this photo</button>
+        <button class="btn ghost small" id="matchAllBtn">Match all photos</button>
+      </div>
+    </details>
+    <button class="btn ghost small wb-btn" id="wbBtn">⊹ White balance picker <small>— tap something white or grey</small></button>
     <details class="auto-block" id="autoBox" open>
       <summary class="auto-head"><b>Auto</b> <span id="autoHint">analyses each photo — pick what fits</span></summary>
       <div class="chips" id="autoChips"></div>
@@ -260,7 +294,7 @@
   </div>
 </section>
 
-<footer>Say Cheese · <span class="ver">v0.9.0</span></footer>
+<footer>Say Cheese · <span class="ver">v0.10.0</span></footer>
 
 <!-- ============ Modals ============ -->
 <div class="modal-bg" id="pasteModal" hidden>
@@ -328,7 +362,7 @@
   <div class="modal about">
     <img src="/icons/logo-512.png" alt="" class="about-logo">
     <h2>Say Cheese</h2>
-    <p class="modal-sub">For someone you like to please · <span class="ver">v0.9.0</span></p>
+    <p class="modal-sub">For someone you like to please · <span class="ver">v0.10.0</span></p>
     <p>Edit photos right in your browser: light, color, filters, crop and straighten, copy edits to other photos and save them all at once.</p>
     <p>Press and hold the photo to see the original — or the photo you picked in the row below for comparing. Pinch, scroll or double-tap to zoom in.</p>
     <p class="small">Privacy: everything runs on your device. No photo is uploaded, no tracking. Your last sessions are stored only in this browser.</p>
@@ -338,12 +372,20 @@
 
 <div class="modal-bg" id="markModal" hidden>
   <div class="modal">
-    <h2>Mark photo</h2>
-    <p class="modal-sub" id="markTitle"></p>
+    <h2 id="markTitle">Photo</h2>
+    <div class="menu-list">
+      <button class="btn ghost mark-opt" data-act="edit">✎ Edit this photo</button>
+      <button class="btn ghost mark-opt" data-act="vs">⇆ Compare (VS) <small>— also by double-tap</small></button>
+      <button class="btn ghost mark-opt" data-act="ref">◎ Set as reference <small>— for "Match to reference"</small></button>
+    </div>
+    <p class="modal-sub">Mark</p>
     <button class="btn ghost mark-opt" data-mark="needs">🧀 Needs cheese <small>— disappears after your next edit</small></button>
     <button class="btn ghost mark-opt" data-mark="pleased">✓ Pleased me <small>— can be exported on its own</small></button>
     <button class="btn ghost mark-opt" data-mark="">No mark</button>
-    <div class="btn-row"><button class="btn ghost" data-close>Cancel</button></div>
+    <div class="btn-row">
+      <button class="btn ghost danger" data-act="remove">Remove photo</button>
+      <button class="btn ghost" data-close>Cancel</button>
+    </div>
   </div>
 </div>
 

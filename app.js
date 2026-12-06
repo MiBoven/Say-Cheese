@@ -3,7 +3,7 @@
  */
 'use strict';
 
-const APP_VERSION = '0.9.0';
+const APP_VERSION = '0.10.0';
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const clone = (o) => JSON.parse(JSON.stringify(o));
@@ -15,7 +15,8 @@ const pad = (n, l = 2) => String(n).padStart(l, '0');
 const DEFAULT_SETTINGS = {
   undo: 30, undoTotal: 1000, preview: 1600, format: 'jpg', quality: 92,
   keepMeta: true, zip: true, sessions: 3, pinned: false, fastDrag: false, cropOrig: false,
-  stripMode: 'row', tile: 64, stripH: 220, brush: 24, rightW: 0
+  stripMode: 'row', tile: 64, stripH: 220, brush: 24, rightW: 0,
+  scopeMode: 'hist', clipWarn: false, matchStrength: 100
 };
 let settings = Object.assign({}, DEFAULT_SETTINGS);
 try { Object.assign(settings, JSON.parse(localStorage.getItem('cheese-settings') || '{}')); } catch (e) { /* ignore */ }
@@ -1248,6 +1249,7 @@ let items = [];          // { uid, file, name, type, lastModified, seg, info, w,
 let curUid = null;
 let wideOn = null; // wide two-column layout active
 let compareUid = null;
+let refUid = null; // reference photo for "Match"
 let sessionId = null, sessionCreated = 0;
 let tab = 'adjust';
 let adjTool = 'exposure';
@@ -1465,7 +1467,7 @@ async function closeLoaded(insideQueue = false) {
   if (!insideQueue) { loader.cancel = true; await loader.queue; }
   await saveSessionNow();
   items.forEach((i) => { if (i.fullBmp && i.fullBmp.close) i.fullBmp.close(); });
-  items = []; curUid = null; compareUid = null; sessionId = null;
+  items = []; curUid = null; compareUid = null; refUid = null; sessionId = null;
   previewLRU.length = 0; histReset();
   $('strip').innerHTML = '';
   broadcastHere();
@@ -1599,6 +1601,8 @@ async function renderNow(item) {
   if (tab === 'crop') layoutCrop();
   scheduleThumb(item);
   scheduleDetail();
+  updateScopes();
+  drawClip();
 }
 function putView(data) {
   if (view.width !== data.width || view.height !== data.height) { view.width = data.width; view.height = data.height; }
@@ -1624,6 +1628,7 @@ function applyZoom() {
   clampPan();
   view.style.transform = zoom.z === 1 ? '' : `translate(${zoom.tx}px, ${zoom.ty}px) scale(${zoom.z})`;
   $('magicLayer').style.transform = view.style.transform;
+  $('clipLayer').style.transform = view.style.transform;
   const zb = $('zoomBtn');
   zb.hidden = zoom.z === 1;
   zb.textContent = zoom.z.toFixed(1) + '×';
@@ -1649,6 +1654,7 @@ function startPinch() {
   gest = { mode: 'pinch', d0: Math.hypot(a.x - b.x, a.y - b.y) || 1, z0: zoom.z, m0: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, tx0: zoom.tx, ty0: zoom.ty, moved: true };
 }
 stage.addEventListener('pointerdown', (e) => {
+  if (wbPicking && cur() && !e.target.closest('button')) { e.preventDefault(); pickWhiteBalance(e); return; }
   if (tab === 'crop' || e.target.closest('.crop-overlay') || !cur()) return;
   stage.setPointerCapture(e.pointerId);
   pts.set(e.pointerId, rel(e));
@@ -1789,6 +1795,7 @@ async function showAlt() {
   if (!item) return;
   showingAlt = true;
   detail.style.visibility = 'hidden';
+  $('clipLayer').style.visibility = 'hidden';
   const badge = $('compareBadge');
   const other = compareUid && compareUid !== curUid ? byUid(compareUid) : null;
   if (other) {
@@ -1821,6 +1828,7 @@ function hideAlt() {
   $('compareBadge').hidden = true;
   if (lastRender) putView(lastRender);
   detail.style.visibility = '';
+  $('clipLayer').style.visibility = '';
   if (detail.hidden) scheduleDetail();
 }
 
@@ -1867,7 +1875,11 @@ function updateStripMarks() {
     b.classList.toggle('compare', item.uid === compareUid);
     b.querySelectorAll('.tag, .dot-ed, .mark').forEach((x) => x.remove());
     if (item.uid === curUid) { const t = document.createElement('span'); t.className = 'tag'; t.textContent = 'EDIT'; b.appendChild(t); }
-    if (item.uid === compareUid) { const t = document.createElement('span'); t.className = 'tag'; t.textContent = 'VS'; b.appendChild(t); }
+    if (item.uid === compareUid || item.uid === refUid) {
+      const t = document.createElement('span'); t.className = 'tag' + (item.uid === refUid ? ' ref' : '');
+      t.textContent = [item.uid === compareUid ? 'VS' : '', item.uid === refUid ? 'REF' : ''].filter(Boolean).join('·');
+      if (item.uid !== curUid) b.appendChild(t);
+    }
     if (isEdited(item.edits)) { const d = document.createElement('span'); d.className = 'dot-ed'; d.title = 'Edited'; b.appendChild(d); }
     if (item.mark) {
       const m = document.createElement('span');
@@ -1888,12 +1900,14 @@ function updateStripMarks() {
   $('pleasedSeg').hidden = !pleased;
   if (!pleased && exportScope === 'pleased') { exportScope = 'all'; setSegment($('scopeToggle'), 'scope', 'all'); }
   $('removeBtn').disabled = !items.length;
+  syncMatch();
   const it = cur();
   $('markBtn').classList.toggle('active', !!(it && it.mark));
 }
 // tap = edit this photo · double-tap = mark it for comparing (VS) · long press = marks
 let thumbTap = { uid: null, timer: null }, longPress = null, suppressClick = false;
 $('strip').addEventListener('pointerdown', (e) => {
+  suppressClick = false; // a long press whose click never arrived (menu opened on top) must not swallow this tap
   const b = e.target.closest('.thumb'); if (!b || !b.dataset.uid) return;
   longPress = { uid: b.dataset.uid, x: e.clientX, y: e.clientY, timer: setTimeout(() => {
     suppressClick = true; longPress = null;
@@ -1930,8 +1944,23 @@ function openMarkMenu(uid) {
   const it = byUid(uid); if (!it) return;
   $('markTitle').textContent = it.name || 'Photo';
   document.querySelectorAll('#markModal [data-mark]').forEach((b) => b.classList.toggle('active', (it.mark || '') === b.dataset.mark));
+  const q = (a) => document.querySelector(`#markModal [data-act="${a}"]`);
+  q('edit').hidden = uid === curUid;
+  q('vs').hidden = uid === curUid;
+  q('vs').innerHTML = compareUid === uid ? '⇆ Stop comparing (VS)' : '⇆ Compare (VS) <small>— also by double-tap</small>';
+  q('ref').innerHTML = refUid === uid ? '◎ Clear reference' : '◎ Set as reference <small>— for "Match to reference"</small>';
+  q('remove').hidden = false;
   openModal('markModal');
 }
+document.querySelectorAll('#markModal [data-act]').forEach((b) => b.addEventListener('click', () => {
+  const uid = markUid, act = b.dataset.act;
+  closeModal('markModal');
+  if (!byUid(uid)) return;
+  if (act === 'edit') selectItem(uid);
+  else if (act === 'vs') { compareUid = compareUid === uid ? null : uid; updateStripMarks(); }
+  else if (act === 'ref') { refUid = refUid === uid ? null : uid; updateStripMarks(); syncMatch(); scheduleSave(); if (refUid) toast('Reference set — use "Match" in the Adjust tab', 2500); }
+  else if (act === 'remove') { if (uid !== curUid) selectItem(uid); setTimeout(() => $('removeBtn').click(), 0); }
+}));
 document.querySelectorAll('#markModal [data-mark]').forEach((b) => b.addEventListener('click', () => {
   const it = byUid(markUid);
   if (it) { it.mark = b.dataset.mark || null; updateStripMarks(); scheduleSave(); }
@@ -2346,6 +2375,7 @@ $('removeBtn').addEventListener('click', async () => {
   const li = previewLRU.indexOf(it); if (li >= 0) previewLRU.splice(li, 1);
   DB.del('files', it.uid).catch(() => {});
   if (compareUid === it.uid) compareUid = null;
+  if (refUid === it.uid) refUid = null;
   if (!items.length) {
     if (sessionId) DB.del('sessions', sessionId).catch(() => {});
     items = []; curUid = null; sessionId = null; histReset();
@@ -2375,6 +2405,7 @@ function setTab(t) {
   document.querySelectorAll('.tab').forEach((x) => x.classList.toggle('active', x.dataset.tab === t));
   ['adjust', 'filters', 'crop', 'magic'].forEach((p) => { $('panel-' + p).hidden = p !== t; });
   stage.classList.toggle('magic-mode', t === 'magic');
+  if (t === 'adjust') updateScopes();
   if (t !== 'magic') clearMagicLayer();
   $('cropOverlay').hidden = t !== 'crop';
   if (t === 'crop') resetZoom();
@@ -3051,6 +3082,292 @@ $('magicClearBtn').addEventListener('click', () => {
 });
 
 /* =========================================================
+ * Scopes (histogram, waveform, RGB parade, vectorscope)
+ * ======================================================= */
+const scopeCanvas = $('scope');
+let scopeQueued = false;
+new ResizeObserver(() => updateScopes()).observe(scopeCanvas);
+const SCOPE_INFO = {
+  hist: 'Left = dark, right = bright. Drag in it: left part = Shadows, middle = Exposure, right part = Highlights. A lit corner triangle = clipping.',
+  wave: 'Brightness across the photo from left to right — top = pure white, bottom = pure black.',
+  parade: 'Red, green and blue side by side — on neutral (grey/white) things all three should be equally high.',
+  vector: 'Hue (direction) and saturation (distance from the centre). Skin tones lie near the line; far out = very colourful.'
+};
+try { if (localStorage.getItem('cheese-scopes-open') === '0') $('scopesBox').open = false; } catch (e) { /* ignore */ }
+$('scopesBox').addEventListener('toggle', () => {
+  try { localStorage.setItem('cheese-scopes-open', $('scopesBox').open ? '1' : '0'); } catch (e) { /* ignore */ }
+  updateScopes();
+});
+$('scopeMode').addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  settings.scopeMode = b.dataset.mode; saveSettings(); syncScopeMode(); updateScopes();
+});
+function syncScopeMode() {
+  $('scopeMode').querySelectorAll('button').forEach((b) => b.classList.toggle('active', b.dataset.mode === settings.scopeMode));
+  $('scopeInfo').textContent = SCOPE_INFO[settings.scopeMode];
+  scopeCanvas.style.height = settings.scopeMode === 'vector' ? '220px' : '150px';
+  scopeCanvas.style.cursor = settings.scopeMode === 'hist' ? 'ew-resize' : 'default';
+}
+function updateScopes() {
+  if (scopeQueued) return;
+  scopeQueued = true;
+  requestAnimationFrame(() => { scopeQueued = false; drawScopes(); });
+}
+function drawScopes() {
+  if (!$('scopesBox').open || $('panel-adjust').hidden || !lastRender) return;
+  const dpr = window.devicePixelRatio || 1;
+  const W = Math.max(50, Math.round(scopeCanvas.clientWidth * dpr)), H = Math.max(50, Math.round(scopeCanvas.clientHeight * dpr));
+  if (scopeCanvas.width !== W || scopeCanvas.height !== H) { scopeCanvas.width = W; scopeCanvas.height = H; }
+  const ctx = scopeCanvas.getContext('2d');
+  const d = lastRender.data, iw = lastRender.width, ih = lastRender.height;
+  const step = Math.max(1, Math.floor(Math.sqrt((iw * ih) / 160000))); // ~160k samples
+  const mode = settings.scopeMode;
+  ctx.fillStyle = '#0b0b0b'; ctx.fillRect(0, 0, W, H);
+  if (mode === 'hist') {
+    const hr = new Uint32Array(256), hg = new Uint32Array(256), hb = new Uint32Array(256), hl = new Uint32Array(256);
+    let n = 0;
+    for (let y = 0; y < ih; y += step) for (let x = 0; x < iw; x += step) {
+      const i = (y * iw + x) * 4, r = d[i], g = d[i + 1], b = d[i + 2];
+      hr[r]++; hg[g]++; hb[b]++; hl[(0.2126 * r + 0.7152 * g + 0.0722 * b) | 0]++; n++;
+    }
+    let max = 1;
+    for (let i = 1; i < 255; i++) max = Math.max(max, hr[i], hg[i], hb[i]);
+    const yOf = (v) => H - Math.min(1, Math.sqrt(v / max)) * (H - 4);
+    ctx.globalCompositeOperation = 'lighter';
+    [[hr, 'rgba(255,60,60,0.55)'], [hg, 'rgba(60,220,90,0.55)'], [hb, 'rgba(70,120,255,0.6)']].forEach(([hh, col]) => {
+      ctx.fillStyle = col; ctx.beginPath(); ctx.moveTo(0, H);
+      for (let i = 0; i < 256; i++) ctx.lineTo((i / 255) * W, yOf(hh[i]));
+      ctx.lineTo(W, H); ctx.closePath(); ctx.fill();
+    });
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.strokeStyle = 'rgba(255,255,255,0.85)'; ctx.lineWidth = 1.2 * dpr; ctx.beginPath();
+    for (let i = 0; i < 256; i++) { const x = (i / 255) * W, y = yOf(hl[i]); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }
+    ctx.stroke();
+    // region guides + clipping triangles
+    ctx.strokeStyle = 'rgba(255,255,255,0.12)'; ctx.lineWidth = dpr;
+    [W / 3, (2 * W) / 3].forEach((x) => { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); });
+    const lo = (hr[0] + hg[0] + hb[0]) / (3 * n), hi = (hr[255] + hg[255] + hb[255]) / (3 * n);
+    const tri = (x, dir, on, col) => { ctx.fillStyle = on ? col : 'rgba(255,255,255,0.18)'; ctx.beginPath(); ctx.moveTo(x, 4 * dpr); ctx.lineTo(x + dir * 12 * dpr, 4 * dpr); ctx.lineTo(x, 16 * dpr); ctx.closePath(); ctx.fill(); };
+    tri(3 * dpr, 1, lo > 0.002, '#4f8cff'); tri(W - 3 * dpr, -1, hi > 0.002, '#ff4d4d');
+    if (histDrag) { ctx.fillStyle = '#fff'; ctx.font = `${12 * dpr}px sans-serif`; ctx.textAlign = 'center'; ctx.fillText(histDrag.label, W / 2, 16 * dpr); }
+    return;
+  }
+  const img = ctx.createImageData(W, H), o = img.data;
+  const add = (x, y, r, g, b) => { if (x < 0 || y < 0 || x >= W || y >= H) return; const k = ((y | 0) * W + (x | 0)) * 4; o[k] = Math.min(255, o[k] + r); o[k + 1] = Math.min(255, o[k + 1] + g); o[k + 2] = Math.min(255, o[k + 2] + b); o[k + 3] = 255; };
+  const gain = Math.max(6, Math.round(60000 / ((iw / step) * (ih / step)) * 20));
+  if (mode === 'wave' || mode === 'parade') {
+    for (let y = 0; y < ih; y += step) for (let x = 0; x < iw; x += step) {
+      const i = (y * iw + x) * 4, r = d[i], g = d[i + 1], b = d[i + 2];
+      if (mode === 'wave') {
+        const l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        add((x / iw) * W, (1 - l / 255) * (H - 1), gain, gain, gain);
+      } else {
+        const fx = (x / iw) * (W / 3);
+        add(fx, (1 - r / 255) * (H - 1), gain, 0, 0);
+        add(fx + W / 3, (1 - g / 255) * (H - 1), 0, gain, 0);
+        add(fx + (2 * W) / 3, (1 - b / 255) * (H - 1), 0, 0, gain);
+      }
+    }
+  } else { // vectorscope
+    const R = Math.min(W, H) / 2 - 6 * dpr, cx = W / 2, cy = H / 2;
+    for (let y = 0; y < ih; y += step) for (let x = 0; x < iw; x += step) {
+      const i = (y * iw + x) * 4, r = d[i], g = d[i + 1], b = d[i + 2];
+      const cb = (-0.1687 * r - 0.3313 * g + 0.5 * b) / 255, cr = (0.5 * r - 0.4187 * g - 0.0813 * b) / 255;
+      add(cx + cb * 2 * R, cy - cr * 2 * R, Math.round(gain * r / 255) + 4, Math.round(gain * g / 255) + 4, Math.round(gain * b / 255) + 4);
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  ctx.strokeStyle = 'rgba(255,255,255,0.15)'; ctx.lineWidth = dpr;
+  if (mode === 'vector') {
+    const R = Math.min(W, H) / 2 - 6 * dpr, cx = W / 2, cy = H / 2;
+    ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.arc(cx, cy, R / 2, 0, Math.PI * 2); ctx.stroke();
+    // skin tone line (~123°) and colour targets at 75 %
+    const a = (123 * Math.PI) / 180;
+    ctx.strokeStyle = 'rgba(255,200,150,0.7)'; ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx + Math.cos(a) * R, cy - Math.sin(a) * R); ctx.stroke();
+    ctx.font = `${10 * dpr}px sans-serif`; ctx.textAlign = 'center';
+    [['R', 191, 0, 0], ['Yl', 191, 191, 0], ['G', 0, 191, 0], ['Cy', 0, 191, 191], ['B', 0, 0, 191], ['Mg', 191, 0, 191]].forEach(([t, r, g, b]) => {
+      const cb = (-0.1687 * r - 0.3313 * g + 0.5 * b) / 255, cr = (0.5 * r - 0.4187 * g - 0.0813 * b) / 255;
+      ctx.strokeStyle = ctx.fillStyle = `rgb(${r ? 255 : 90},${g ? 255 : 90},${b ? 255 : 90})`;
+      const x = cx + cb * 2 * R, y = cy - cr * 2 * R;
+      ctx.strokeRect(x - 5 * dpr, y - 5 * dpr, 10 * dpr, 10 * dpr);
+      ctx.fillText(t, x + (x > cx ? 14 : -14) * dpr, y + 4 * dpr);
+    });
+  } else {
+    [0.25, 0.5, 0.75].forEach((f) => { ctx.beginPath(); ctx.moveTo(0, f * H); ctx.lineTo(W, f * H); ctx.stroke(); });
+    if (mode === 'parade') [W / 3, (2 * W) / 3].forEach((x) => { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); });
+  }
+}
+// Lightroom-style: drag in the histogram to change Shadows / Exposure / Highlights
+let histDrag = null;
+scopeCanvas.addEventListener('pointerdown', (e) => {
+  if (settings.scopeMode !== 'hist' || !cur()) return;
+  const rc = scopeCanvas.getBoundingClientRect(), f = (e.clientX - rc.left) / rc.width;
+  const key = f < 1 / 3 ? 'shadows' : f < 2 / 3 ? 'exposure' : 'highlights';
+  scopeCanvas.setPointerCapture(e.pointerId);
+  beginEdit();
+  histDrag = { key, x0: e.clientX, v0: cur().edits.adj[key], label: '' };
+});
+scopeCanvas.addEventListener('pointermove', (e) => {
+  if (!histDrag) return;
+  const it = cur(), t = TOOLS.find((x) => x.k === histDrag.key);
+  const rc = scopeCanvas.getBoundingClientRect();
+  const v = Math.round(clamp(histDrag.v0 + ((e.clientX - histDrag.x0) / rc.width) * 150, t.min, t.max));
+  it.edits.adj[histDrag.key] = v;
+  histDrag.label = t.n + ' ' + fmtSigned(v);
+  if (adjTool === histDrag.key) syncAdjust(); else updateChipDots();
+  requestRender();
+});
+const histEnd = () => { if (!histDrag) return; histDrag = null; endEdit(); syncAdjust(); updateScopes(); };
+scopeCanvas.addEventListener('pointerup', histEnd);
+scopeCanvas.addEventListener('pointercancel', histEnd);
+
+/* Clipping warning: pure white red, pure black blue */
+const clipLayer = $('clipLayer');
+function applyClip() { $('clipBtn').classList.toggle('on', !!settings.clipWarn); clipLayer.hidden = !settings.clipWarn; drawClip(); }
+$('clipBtn').addEventListener('pointerdown', (e) => e.stopPropagation());
+$('clipBtn').addEventListener('click', (e) => {
+  e.stopPropagation(); settings.clipWarn = !settings.clipWarn; saveSettings(); applyClip();
+  if (settings.clipWarn) toast('Red = pure white (no detail left), blue = pure black', 2500);
+});
+function drawClip() {
+  if (!settings.clipWarn || !lastRender) return;
+  const w = lastRender.width, h = lastRender.height, d = lastRender.data;
+  if (clipLayer.width !== w || clipLayer.height !== h) { clipLayer.width = w; clipLayer.height = h; }
+  const ctx = clipLayer.getContext('2d'), out = ctx.createImageData(w, h), o = out.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const r = d[i], g = d[i + 1], b = d[i + 2];
+    if (r >= 254 && g >= 254 && b >= 254) { o[i] = 255; o[i + 1] = 40; o[i + 2] = 40; o[i + 3] = 230; }
+    else if (r >= 254 || g >= 254 || b >= 254) { o[i] = 255; o[i + 1] = 120; o[i + 2] = 120; o[i + 3] = 120; }
+    else if (r <= 1 && g <= 1 && b <= 1) { o[i] = 40; o[i + 1] = 110; o[i + 2] = 255; o[i + 3] = 230; }
+  }
+  ctx.putImageData(out, 0, 0);
+}
+
+/* White balance picker: tap something that should be grey/white */
+let wbPicking = false;
+$('wbBtn').addEventListener('click', () => {
+  wbPicking = !wbPicking;
+  $('wbBtn').classList.toggle('active', wbPicking);
+  stage.classList.toggle('picking', wbPicking);
+  if (wbPicking) toast('Tap something in the photo that should be white or grey', 3000);
+});
+function pickWhiteBalance(e) {
+  const it = cur(); if (!it || !it.preview) return;
+  wbPicking = false; $('wbBtn').classList.remove('active'); stage.classList.remove('picking');
+  const c = geoSource(it, tab === 'crop', false).data;
+  const v = screenToView(e);
+  const sx = c.width / view.width, cx0 = Math.round(v.x * sx), cy0 = Math.round(v.y * sx);
+  if (cx0 < 0 || cy0 < 0 || cx0 >= c.width || cy0 >= c.height) { toast('Tap inside the photo'); return; }
+  let r = 0, g = 0, b = 0, n = 0;
+  const rad = Math.max(2, Math.round(c.width / 300));
+  for (let y = cy0 - rad; y <= cy0 + rad; y++) for (let x = cx0 - rad; x <= cx0 + rad; x++) {
+    if (x < 0 || y < 0 || x >= c.width || y >= c.height) continue;
+    const i = (y * c.width + x) * 4; r += c.data[i]; g += c.data[i + 1]; b += c.data[i + 2]; n++;
+  }
+  r /= n; g /= n; b /= n;
+  if (Math.max(r, g, b) < 12) { toast('Too dark to judge — pick a brighter grey or white spot'); return; }
+  if (Math.min(r, g, b) > 252) { toast('This spot is pure white (clipped) — pick a slightly darker one'); return; }
+  // solve the engine's white balance so that r = g = b afterwards
+  const t = clamp(((b - r) / (0.2 * (r + b))) * 100, -100, 100);
+  const A = r * (1 + 0.2 * t / 100);
+  const ti = clamp(((g - A) / (0.04 * A + 0.12 * g)) * 100, -100, 100);
+  editOnce((ed) => {
+    const u = userAdj(ed), fp = filterPart(ed), ap = autoPart(ed);
+    u.temperature = Math.round(t) - (fp.temperature || 0) - (ap.temperature || 0);
+    u.tint = Math.round(ti) - (fp.tint || 0) - (ap.tint || 0);
+    compose(ed, u);
+  });
+  toast(`White balance set: Temperature ${fmtSigned(Math.round(t))}, Tint ${fmtSigned(Math.round(ti))}`, 2500);
+}
+
+/* =========================================================
+ * Match to reference (like Photoshop's Match Color / Resolve's Shot Match)
+ * ======================================================= */
+const matchRuler = new Ruler($('matchStrengthRuler'), {
+  min: 0, max: 100, def: 100, label: 25,
+  onChange: (v) => { settings.matchStrength = v; $('matchStrengthValue').textContent = v; clearTimeout(matchRuler.t); matchRuler.t = setTimeout(saveSettings, 400); }
+});
+$('matchStrengthLabel').addEventListener('click', () => matchRuler.reset());
+$('matchBox').addEventListener('toggle', () => requestAnimationFrame(() => Ruler.redrawAll()));
+function matchRefItem() { return byUid(refUid) || byUid(compareUid) || null; }
+function syncMatch() {
+  const ref = matchRefItem(), it = cur();
+  const same = ref && it && ref.uid === it.uid;
+  $('matchRef').innerHTML = ref
+    ? `Reference: <b>${esc(ref.name || 'photo')}</b> ${refUid ? '(REF)' : '(VS photo)'}${same ? ' — pick another photo to edit' : ''}`
+    : 'No reference yet — long-press a photo → "Set as reference" (or double-tap one for VS).';
+  $('matchBtn').disabled = !ref || same;
+  $('matchAllBtn').disabled = !ref || items.length < 2;
+}
+// statistics of a rendered (edited) small image
+function lookStats(c) {
+  const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+  const hist = new Uint32Array(256);
+  let n = 0, sumL = 0, sumSat = 0, nr = 0, ng = 0, nb = 0, nn = 0, mr = 0, mg = 0, mb = 0, mn = 0;
+  for (let i = 0; i < d.length; i += 4) {
+    if (d[i + 3] < 128) continue;
+    const r = d[i] / 255, g = d[i + 1] / 255, b = d[i + 2] / 255;
+    const L = 0.2126 * r + 0.7152 * g + 0.0722 * b, sat = Math.max(r, g, b) - Math.min(r, g, b);
+    hist[Math.min(255, (L * 255) | 0)]++; n++; sumL += L; sumSat += sat;
+    if (L > 0.12 && L < 0.92) { mr += r; mg += g; mb += b; mn++; if (sat < 0.25) { nr += r; ng += g; nb += b; nn++; } }
+  }
+  n = n || 1;
+  const pct = (q) => { let a = 0; for (let i = 0; i < 256; i++) { a += hist[i]; if (a >= q * n) return i / 255; } return 1; };
+  const neutral = nn > n * 0.03;
+  const cr = neutral ? nr / nn : mr / (mn || 1), cg = neutral ? ng / nn : mg / (mn || 1), cb = neutral ? nb / nn : mb / (mn || 1);
+  return { mid: 0.5 * pct(0.5) + 0.5 * sumL / n, p5: pct(0.05), p95: pct(0.95), sat: sumSat / n, rb: cr / Math.max(0.01, cb), gr: cg / Math.max(0.01, (cr + cb) / 2) };
+}
+// Adjust a photo's own slider values step by step until its look matches the reference
+function matchEdits(item, refStats, opts) {
+  const ed = clone(item.edits);
+  const u = userAdj(ed), start = Object.assign({}, u);
+  for (let iter = 0; iter < 5; iter++) {
+    compose(ed, u);
+    const st = lookStats(smallRender(item, ed));
+    if (opts.light) {
+      const L = clamp(st.mid, 0.02, 0.98), T = clamp(refStats.mid, 0.02, 0.98);
+      const m = (T * (1 - L)) / (L * (1 - T));
+      u.exposure = (u.exposure || 0) + (Math.log2(m) / 1.5) * 100 * 0.8;
+      u.contrast = (u.contrast || 0) + ((refStats.p95 - refStats.p5) - (st.p95 - st.p5)) * 90;
+    }
+    if (opts.color) {
+      const q = refStats.rb / Math.max(0.01, st.rb);
+      u.temperature = (u.temperature || 0) + ((q - 1) / (0.2 * (q + 1))) * 100 * 0.8;
+      const q2 = refStats.gr / Math.max(0.01, st.gr);
+      u.tint = (u.tint || 0) + ((1 - q2) / (0.12 + 0.04 * q2)) * 100 * 0.8;
+    }
+    if (opts.sat) u.saturation = (u.saturation || 0) + (refStats.sat / Math.max(0.01, st.sat) - 1) * 100 * 0.6;
+    for (const t of TOOLS) u[t.k] = clamp(u[t.k] || 0, t.min, t.max);
+  }
+  const k = opts.strength / 100;
+  for (const key of ['exposure', 'contrast', 'temperature', 'tint', 'saturation']) u[key] = start[key] + (u[key] - start[key]) * k;
+  compose(ed, u);
+  return ed;
+}
+function runMatch(all) {
+  const ref = matchRefItem(); if (!ref) return;
+  const opts = { light: $('mLight').checked, color: $('mColor').checked, sat: $('mSat').checked, strength: settings.matchStrength };
+  if (!opts.light && !opts.color && !opts.sat) { toast('Tick at least one of Light, Colour, Saturation'); return; }
+  const refStats = lookStats(smallRender(ref));
+  const targets = (all ? items : [cur()]).filter((x) => x && x.uid !== ref.uid);
+  const changes = [];
+  showBusy(true);
+  for (const it of targets) {
+    const before = clone(it.edits);
+    it.edits = matchEdits(it, refStats, opts);
+    if (JSON.stringify(before) !== JSON.stringify(it.edits)) changes.push({ uid: it.uid, before, after: clone(it.edits) });
+  }
+  showBusy(false);
+  if (!changes.length) { toast('Already matching'); return; }
+  pushHistory(changes, 'Match');
+  afterEditChange(changes.map((c) => byUid(c.uid)));
+  toast(changes.length === 1 ? `Matched to ${ref.name || 'reference'}` : `${changes.length} photos matched to ${ref.name || 'reference'}`);
+}
+$('matchBtn').addEventListener('click', () => runMatch(false));
+$('matchAllBtn').addEventListener('click', () => runMatch(true));
+
+/* =========================================================
  * Crop panel
  * ======================================================= */
 const angleRuler = new Ruler($('angleRuler'), {
@@ -3365,7 +3682,7 @@ async function saveSessionNow() {
   try {
     const thumb = await new Promise((res) => smallRender(items[0]).toBlob(res, 'image/jpeg', 0.7));
     await DB.put('sessions', {
-      id: sessionId, created: sessionCreated, updated: Date.now(), current: curUid, thumb,
+      id: sessionId, created: sessionCreated, updated: Date.now(), current: curUid, ref: refUid, thumb,
       items: items.map((i) => ({ uid: i.uid, name: i.name, type: i.type, lastModified: i.lastModified, edits: i.edits, mark: i.mark || null }))
     });
     await pruneSessions();
@@ -3441,6 +3758,7 @@ async function restoreSession(id) {
   }
   if (!files.length) { toast('The photos of this session are no longer available.'); await DB.del('sessions', id); refreshSessions(); return; }
   sessionId = s.id; sessionCreated = s.created; histReset(); broadcastHere();
+  refUid = s.ref || null;
   await addFiles(files, { keepSession: true, fromSession: true, uids, edits, marks, current: s.current });
 }
 
@@ -3715,6 +4033,8 @@ document.addEventListener('fullscreenchange', () => setTimeout(applyLayout, 60))
 const sharedLaunch = new URLSearchParams(location.search).has('share');
 initHistory();
 brushRuler.setValue(settings.brush); $('brushValue').textContent = settings.brush + ' px';
+matchRuler.setValue(settings.matchStrength); $('matchStrengthValue').textContent = settings.matchStrength;
+syncScopeMode(); applyClip();
 applyStrip();
 applyLayout();
 showStart();
