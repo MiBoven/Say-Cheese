@@ -10,7 +10,7 @@ A privacy-friendly photo editor that runs entirely in your browser. Adjust light
 
 ### Loading photos
 - Tap to choose photos, or drag & drop any image files onto the page (also while editing)
-- **ZIP files** with photos can be loaded too (picker, drag & drop, share) — folders inside are flattened, other files skipped
+- **ZIP files** with photos can be loaded too (picker, drag & drop, share) — folders inside are flattened, other files skipped. ZIPs of several GB, ZIP64 and Deflate64 (what Windows Explorer uses in large ZIPs) work
 - **Desktop** (mouse): no Photos/Files toggle — the picker accepts photos, ZIPs and `.xmp` files directly; you can also **drag whole folders** (incl. subfolders) onto the page
 - **Photos / Files** toggle (phones): the photo picker is fast, but on Android it hides the real file name and strips GPS; the file browser keeps the name. The Files mode only accepts images and ZIPs (no `*/*`), so Android no longer offers audio recording / asks for the microphone
 - **Keeping GPS on Android:** a website cannot request `ACCESS_MEDIA_LOCATION` (that's a permission for installed Android apps). Use **Files** and browse via *Internal storage → DCIM → Camera* (not "Images"/"Recent"), turn off "Remove location data" when sharing from the Samsung gallery, or load the photos as a ZIP
@@ -78,7 +78,7 @@ All other profiles use the same analysis and only add their own character:
 
 | Profile | Character |
 |---|---|
-| Auto | Smart Auto as described above |
+| Auto | Smart Auto as described above, a little warmer and more colourful, warm light is only partly corrected |
 | Sunny | keeps highlights, a touch of warmth, crisp |
 | Cloudy | warmer, more contrast and colour |
 | Indoor | stronger white balance, lifts shadows |
@@ -107,6 +107,7 @@ All other profiles use the same analysis and only add their own character:
 - **Row / Grid** switch above the photo row: Row scrolls sideways, Grid shows tiles you scroll down — its height can be dragged with the handle below it
 - **Tile size**: Ctrl + mouse wheel on the row (desktop) or pinch with two fingers
 - The **mouse wheel scrolls sideways** in the photo row (Row view), the Auto chips, the adjustment chips, the filters and the aspect ratios
+- Scrolling lists **bounce a little at their ends**; the page does not scroll on when a list has reached its end
 - **Tap** a photo in the row to edit it
 - **Compare (VS)** in the photo menu marks a photo for comparing (yellow, "VS") — holding the main photo then shows that photo instead of the original; choose it again to unmark
 - **Press and hold the main photo** to see the original (or the VS photo) — the scopes then show it too
@@ -145,7 +146,7 @@ Under the photo: camera, aperture, shutter speed, ISO, focal length, date, size 
 - **Include originals** (off by default): adds the untouched originals in an `originals/` folder. Loading such a ZIP later restores the **originals with all edits and marks** — like a project you can continue or reset. Without originals, the settings are shown as info on the matching photo (an edited JPG can't be turned back into the original)
 - With either option ticked, the export is always a ZIP
 - **JPG75 is Enough** button: saves as JPG with 75 % quality in one tap (shown as a hint under the button and on mouse-over)
-- Several photos are bundled into one ZIP: `PleasedCheese_YYYYMMDD-hhmmss.zip` (or separate files, see Settings)
+- Several photos are bundled into one ZIP: `PleasedCheese_YYYYMMDD-hhmmss.zip` (or separate files, see Settings). Several photos are processed at once
 - File names: the original name is kept (with the new extension). Photos without a real name — e.g. the numeric names Android's photo picker hands out (`1000034567.jpg`) — become `PleasedCheese_YYYYMMDD-hhmmss`, using the capture time (or the current time if unknown). Duplicates get `_2`, `_3`, …
 - Metadata (date, camera data, **GPS location**) is kept in JPG files; orientation is reset because the pixels are already upright, and the old embedded thumbnail is removed
 

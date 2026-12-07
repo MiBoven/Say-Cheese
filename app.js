@@ -3,7 +3,7 @@
  */
 'use strict';
 
-const APP_VERSION = '0.16.1';
+const APP_VERSION = '0.17.0';
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const clone = (o) => JSON.parse(JSON.stringify(o));
@@ -415,7 +415,10 @@ function crc32(data) {
   for (let i = 0; i < data.length; i++) c = CRC_TABLE[(c ^ data[i]) & 0xFF] ^ (c >>> 8);
   return (c ^ 0xFFFFFFFF) >>> 0;
 }
-function makeZip(files) {
+const set64 = (dv, o, v) => { dv.setUint32(o, v % 0x100000000, true); dv.setUint32(o + 4, Math.floor(v / 0x100000000), true); };
+// f.data: a Blob (kept as it is, the bytes are read only for the checksum) or a Uint8Array.
+// Past 4 GB / 65535 files it writes ZIP64 records.
+async function makeZip(files) {
   const enc = new TextEncoder();
   const parts = [], central = [];
   let offset = 0;
@@ -424,33 +427,120 @@ function makeZip(files) {
     const d = f.date || new Date();
     const time = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1);
     const date = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
-    const crc = crc32(f.data), size = f.data.length;
+    const data = f.data instanceof Blob ? f.data : new Blob([f.data]);
+    const size = data.size;
+    const crc = crc32(new Uint8Array(await data.arrayBuffer()));
     const lh = new DataView(new ArrayBuffer(30));
     lh.setUint32(0, 0x04034b50, true); lh.setUint16(4, 20, true); lh.setUint16(6, 0x0800, true);
     lh.setUint16(8, 0, true); lh.setUint16(10, time, true); lh.setUint16(12, date, true);
     lh.setUint32(14, crc, true); lh.setUint32(18, size, true); lh.setUint32(22, size, true);
     lh.setUint16(26, name.length, true); lh.setUint16(28, 0, true);
-    parts.push(lh.buffer, name, f.data);
+    parts.push(lh.buffer, name, data);
+    const far = offset >= 0xFFFFFFFF; // offset goes into a ZIP64 extra field
     const ch = new DataView(new ArrayBuffer(46));
-    ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true);
+    ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, far ? 45 : 20, true); ch.setUint16(6, far ? 45 : 20, true);
     ch.setUint16(8, 0x0800, true); ch.setUint16(10, 0, true); ch.setUint16(12, time, true);
     ch.setUint16(14, date, true); ch.setUint32(16, crc, true); ch.setUint32(20, size, true);
-    ch.setUint32(24, size, true); ch.setUint16(28, name.length, true);
-    ch.setUint32(42, offset, true);
+    ch.setUint32(24, size, true); ch.setUint16(28, name.length, true); ch.setUint16(30, far ? 12 : 0, true);
+    ch.setUint32(42, far ? 0xFFFFFFFF : offset, true);
     central.push(ch.buffer, name);
+    if (far) { const x = new DataView(new ArrayBuffer(12)); x.setUint16(0, 1, true); x.setUint16(2, 8, true); set64(x, 4, offset); central.push(x.buffer); }
     offset += 30 + name.length + size;
   }
   const cdSize = central.reduce((a, p) => a + (p.byteLength || p.length), 0);
+  const n = files.length, tail = [];
+  if (offset >= 0xFFFFFFFF || n >= 0xFFFF) {
+    const z = new DataView(new ArrayBuffer(56));
+    z.setUint32(0, 0x06064b50, true); set64(z, 4, 44); z.setUint16(12, 45, true); z.setUint16(14, 45, true);
+    set64(z, 24, n); set64(z, 32, n); set64(z, 40, cdSize); set64(z, 48, offset);
+    const loc = new DataView(new ArrayBuffer(20));
+    loc.setUint32(0, 0x07064b50, true); set64(loc, 8, offset + cdSize); loc.setUint32(16, 1, true);
+    tail.push(z.buffer, loc.buffer);
+  }
   const end = new DataView(new ArrayBuffer(22));
   end.setUint32(0, 0x06054b50, true);
-  end.setUint16(8, files.length, true); end.setUint16(10, files.length, true);
-  end.setUint32(12, cdSize, true); end.setUint32(16, offset, true);
-  return new Blob([...parts, ...central, end.buffer], { type: 'application/zip' });
+  end.setUint16(8, Math.min(n, 0xFFFF), true); end.setUint16(10, Math.min(n, 0xFFFF), true);
+  end.setUint32(12, cdSize, true); end.setUint32(16, Math.min(offset, 0xFFFFFFFF), true);
+  return new Blob([...parts, ...central, ...tail, end.buffer], { type: 'application/zip' });
 }
 
 /* ZIP reader — stored + deflate (via the browser's DecompressionStream) */
 const MIME_BY_EXT = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', avif: 'image/avif', gif: 'image/gif', bmp: 'image/bmp', heic: 'image/heic', heif: 'image/heif', tif: 'image/tiff', tiff: 'image/tiff' };
 const isZip = (f) => /zip/i.test(f.type || '') || /\.zip$/i.test(f.name || '');
+// Inflate in plain JS, for Deflate64 (method 9: what Windows Explorer writes into big ZIPs, browsers cannot read it)
+// and as a fallback for normal deflate. Deflate64: 64 KB window, distance codes 30/31, length code 285 = 3 + 16 bits.
+const INF_LBASE = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
+const INF_LEXT = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
+const INF_DBASE = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577, 32769, 49153];
+const INF_DEXT = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14, 14];
+const INF_ORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+function inflate(src, outSize, d64) {
+  let out = new Uint8Array(Math.max(outSize, 1024)), op = 0, ip = 0, buf = 0, cnt = 0;
+  const need = (n) => { while (cnt < n) { buf |= (src[ip++] | 0) << cnt; cnt += 8; } };
+  const bits = (n) => { need(n); const v = buf & ((1 << n) - 1); buf >>>= n; cnt -= n; return v; };
+  const grow = (n) => { if (op + n > out.length) { const o = new Uint8Array(Math.max(out.length * 2, op + n)); o.set(out); out = o; } };
+  // lookup table indexed by the next (bit-reversed) maxLen bits: entry = symbol << 4 | code length
+  const table = (lens, count) => {
+    let max = 0; for (let i = 0; i < count; i++) if (lens[i] > max) max = lens[i];
+    const t = new Uint32Array(1 << max), bl = new Uint16Array(16), next = new Uint16Array(16);
+    for (let i = 0; i < count; i++) bl[lens[i]]++;
+    bl[0] = 0;
+    for (let b = 1, code = 0; b < 16; b++) { code = (code + bl[b - 1]) << 1; next[b] = code; }
+    for (let s = 0; s < count; s++) {
+      const L = lens[s]; if (!L) continue;
+      let c = next[L]++, r = 0;
+      for (let k = 0; k < L; k++) { r = (r << 1) | (c & 1); c >>= 1; }
+      for (let j = r; j < t.length; j += 1 << L) t[j] = (s << 4) | L;
+    }
+    return { t, max };
+  };
+  const sym = (h) => { need(h.max); const e = h.t[buf & ((1 << h.max) - 1)]; buf >>>= e & 15; cnt -= e & 15; return e >> 4; };
+  let fixed = null;
+  for (let last = 0; !last;) {
+    last = bits(1);
+    const type = bits(2);
+    if (type === 0) {
+      buf >>>= cnt & 7; cnt -= cnt & 7;
+      const len = bits(16); bits(16);
+      ip -= cnt >> 3; buf = 0; cnt = 0;
+      grow(len); out.set(src.subarray(ip, ip + len), op); op += len; ip += len;
+      continue;
+    }
+    let lit, dist;
+    if (type === 1) {
+      if (!fixed) {
+        const l = new Uint8Array(288); l.fill(8, 0, 144); l.fill(9, 144, 256); l.fill(7, 256, 280); l.fill(8, 280, 288);
+        fixed = [table(l, 288), table(new Uint8Array(32).fill(5), 32)];
+      }
+      [lit, dist] = fixed;
+    } else if (type === 2) {
+      const hlit = bits(5) + 257, hdist = bits(5) + 1, hclen = bits(4) + 4;
+      const cl = new Uint8Array(19);
+      for (let i = 0; i < hclen; i++) cl[INF_ORDER[i]] = bits(3);
+      const ch = table(cl, 19), lens = new Uint8Array(hlit + hdist);
+      for (let i = 0; i < hlit + hdist;) {
+        const s = sym(ch);
+        if (s < 16) lens[i++] = s;
+        else if (s === 16) { const p = lens[i - 1], r = 3 + bits(2); for (let k = 0; k < r; k++) lens[i++] = p; }
+        else if (s === 17) i += 3 + bits(3);
+        else i += 11 + bits(7);
+      }
+      lit = table(lens.subarray(0, hlit), hlit); dist = table(lens.subarray(hlit), hdist);
+    } else throw new Error('Damaged compressed data');
+    for (;;) {
+      let s = sym(lit);
+      if (s < 256) { if (op >= out.length) grow(1); out[op++] = s; continue; }
+      if (s === 256) break;
+      s -= 257;
+      const len = d64 && s === 28 ? 3 + bits(16) : INF_LBASE[s] + bits(INF_LEXT[s]);
+      const ds = sym(dist), d = INF_DBASE[ds] + bits(INF_DEXT[ds]);
+      if (d > op) throw new Error('Damaged compressed data');
+      grow(len);
+      for (let k = 0; k < len; k++, op++) out[op] = out[op - d];
+    }
+  }
+  return op === out.length ? out : out.subarray(0, op);
+}
 // Reads only the directory at the end and each photo's own bytes (file.slice), never the whole ZIP at once:
 // ZIPs of several GB work, and stored photos are not even copied. ZIP64 (over 4 GB / 65535 files) included.
 async function unzipImages(file, onProgress) {
@@ -502,15 +592,18 @@ async function unzipImages(file, onProgress) {
     const ext = ((base.match(/\.([^.]+)$/) || [])[1] || '').toLowerCase();
     const isX = ext === 'xmp';
     if (!isX && !MIME_BY_EXT[ext]) continue;
-    if ((flags & 1) || (method !== 0 && method !== 8)) { skipped++; continue; }
+    if ((flags & 1) || (method !== 0 && method !== 8 && method !== 9)) { skipped++; continue; }
     const lh = await bytes(lho, 30);
     if (lh.getUint32(0, true) !== 0x04034b50) { skipped++; continue; }
     const start = lho + 30 + lh.getUint16(26, true) + lh.getUint16(28, true);
     let data = file.slice(start, start + csize); // a Blob: no copy for stored photos
-    if (method === 8) {
-      if (typeof DecompressionStream === 'undefined') { skipped++; continue; }
-      data = await new Response(data.stream().pipeThrough(new DecompressionStream('deflate-raw'))).blob();
-    }
+    try {
+      if (method === 8 && typeof DecompressionStream !== 'undefined') {
+        data = await new Response(data.stream().pipeThrough(new DecompressionStream('deflate-raw'))).blob();
+      } else if (method !== 0) {
+        data = new Blob([inflate(new Uint8Array(await data.arrayBuffer()), usize, method === 9)]);
+      }
+    } catch (e) { console.warn('ZIP entry could not be unpacked', path, e); skipped++; continue; }
     if (isX) { xmps.push({ path, text: await data.text() }); continue; }
     const lm = new Date(((date >> 9) & 127) + 1980, ((date >> 5) & 15) - 1, date & 31, (time >> 11) & 31, (time >> 5) & 63, (time & 31) * 2).getTime();
     const photo = new File([data], base, { type: MIME_BY_EXT[ext], lastModified: lm });
@@ -2841,8 +2934,9 @@ $('resetAdjBtn').addEventListener('click', () => editOnce((ed) => { ed.auto = nu
 // sh/hl: shadow lift / highlight recovery factor · con/vib/sat: extra contrast / vibrance / saturation
 // sharp/vig: base sharpening / vignette · mood: 'force' = always keep and boost warm golden light, 'off' = never
 // skin: skin brightness target · bright: keep bright scenes bright (snow, paper)
+// cool: how much of a warm cast is removed (most people like photos a bit warm)
 const AUTO_PROFILES = [
-  { id: 'auto', name: 'Auto' },
+  { id: 'auto', name: 'Auto', warm: 7, vib: 4, sat: 3, cool: 0.6 },
   { id: 'sunny', name: 'Sunny', hl: 1.1, con: 4, vib: 5 },
   { id: 'cloudy', name: 'Cloudy', warm: 8, con: 6, vib: 8 },
   { id: 'indoor', name: 'Indoor', sh: 1.2, sharp: 6 },
@@ -2941,7 +3035,7 @@ const expFor = (from, to) => { from = clamp(from, 0.02, 0.98); to = clamp(to, 0.
 
 // Full-strength slider values for a built-in profile
 function computeAuto(pr, st, info) {
-  const P = Object.assign({ wb: 1, warm: 0, exp: 0, sh: 1, hl: 1, con: 0, vib: 0, sat: 0, sharp: 8, vig: 0, skin: 0.42 }, pr);
+  const P = Object.assign({ wb: 1, warm: 0, exp: 0, sh: 1, hl: 1, con: 0, vib: 0, sat: 0, sharp: 8, vig: 0, skin: 0.42, cool: 1 }, pr);
   const a = { exposure: 0, contrast: 0, highlights: 0, shadows: 0, saturation: 0, vibrance: 0, temperature: 0, tint: 0, sharpness: 0, vignette: 0 };
   // golden light / sunset: keep it, and (like a photographer would) make it a bit stronger
   const dt = Exif.parseDate(info && info.date), hour = dt ? dt.getHours() : -1;
@@ -2958,6 +3052,7 @@ function computeAuto(pr, st, info) {
     let ti = clamp(((c.g - A) / (0.04 * A + 0.12 * c.g)) * 100, -25, 25) * 0.4 * k;
     if (st.green > 0.2) ti *= 0.5; // lots of grass/trees: green is real, not a cast
     if (st.blueSky > 0.15) { t = Math.min(t, 0); ti = 0; } // a blue sky is meant to be blue, don't warm it away
+    if (t < 0) t *= P.cool;
     if (Math.abs(t) > 3) a.temperature = t;
     if (Math.abs(ti) > 5) a.tint = ti;
   }
@@ -4191,14 +4286,25 @@ async function doExport(fmt, quality, btn) {
   document.querySelectorAll('#panel-export .btn').forEach((b) => { b.disabled = true; });
   showBusy(true);
   try {
-    const out = [];
-    for (let i = 0; i < list.length; i++) {
-      btn.textContent = list.length > 1 ? `Saving ${i + 1} of ${list.length}…` : 'Saving…';
-      await new Promise((r) => setTimeout(r, 0));
-      const blob = await renderFull(list[i], fmt, quality);
-      const d = Exif.parseDate(metaOf(list[i]).date) || new Date(list[i].lastModified);
-      out.push({ name: names[i], blob, date: d });
-    }
+    // Several photos at once: decoding and encoding run off the main thread, so while one photo is
+    // being encoded the next one is already processed. Fewer at once on devices with little memory.
+    const out = new Array(list.length);
+    const mem = navigator.deviceMemory || 4, cores = navigator.hardwareConcurrency || 2;
+    const lanes = Math.min(list.length, mem <= 2 || cores <= 2 ? 1 : mem <= 4 || cores <= 4 ? 2 : 3);
+    let next = 0, done = 0, stop = false;
+    btn.textContent = list.length > 1 ? `Saving 1 of ${list.length}…` : 'Saving…';
+    await new Promise((r) => setTimeout(r, 0));
+    await Promise.all(Array.from({ length: lanes }, async () => {
+      while (next < list.length && !stop) {
+        const i = next++;
+        let blob;
+        try { blob = await renderFull(list[i], fmt, quality); } catch (e) { stop = true; throw e; }
+        const d = Exif.parseDate(metaOf(list[i]).date) || new Date(list[i].lastModified);
+        out[i] = { name: names[i], blob, date: d };
+        done++;
+        if (list.length > 1) btn.textContent = `Saving ${Math.min(done + 1, list.length)} of ${list.length}…`;
+      }
+    }));
     const withXmp = $('expXmp').checked, withOrig = $('expOrig').checked;
     if ((out.length > 1 && settings.zip) || withXmp || withOrig) {
       const files = [];
@@ -4215,7 +4321,7 @@ async function doExport(fmt, quality, btn) {
       }
       for (let i = 0; i < out.length; i++) {
         const o = out[i], it = list[i];
-        files.push({ name: o.name, data: new Uint8Array(await o.blob.arrayBuffer()), date: o.date });
+        files.push({ name: o.name, data: o.blob, date: o.date });
         if (withXmp) {
           const xmp = xmpDocument({
             crs: toCrs(effectiveParams(it.edits), it.edits.geo),
@@ -4224,9 +4330,10 @@ async function doExport(fmt, quality, btn) {
           });
           files.push({ name: o.name.replace(/\.[^.]+$/, '') + '.xmp', data: new TextEncoder().encode(xmp), date: o.date });
         }
-        if (withOrig) files.push({ name: 'originals/' + origNames.get(it.uid), data: new Uint8Array(await it.file.arrayBuffer()), date: new Date(it.lastModified) });
+        if (withOrig) files.push({ name: 'originals/' + origNames.get(it.uid), data: it.file, date: new Date(it.lastModified) });
       }
-      download(makeZip(files), `PleasedCheese_${stamp(new Date(), '', '-', '')}.zip`);
+      btn.textContent = 'Packing ZIP…';
+      download(await makeZip(files), `PleasedCheese_${stamp(new Date(), '', '-', '')}.zip`);
     } else {
       out.forEach((o, i) => setTimeout(() => download(o.blob, o.name), i * 250));
     }
@@ -4507,15 +4614,60 @@ if (isDesktop) {
   $('drop').querySelector('p').innerHTML = '<strong>Click to choose photos</strong><br>or drag photos, folders or ZIP files here';
 }
 
+/* Scrolling lists: at the start / end they bounce a little, and the page does not scroll on
+   (overscroll-behavior: contain in the CSS). Apple devices bounce by themselves. */
+const NATIVE_BOUNCE = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent);
+const REDUCED_MOTION = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+function bouncy(el, vertical = () => false) {
+  let over = 0, last = null, timer = 0;
+  const show = (anim) => {
+    const v = over ? Math.sign(over) * 44 * (1 - Math.exp(-Math.abs(over) / 150)) : 0;
+    el.style.transition = anim ? 'transform 320ms cubic-bezier(.25,.9,.3,1)' : 'none';
+    el.style.transform = v ? (vertical() ? `translateY(${v}px)` : `translateX(${v}px)`) : '';
+  };
+  const release = () => { if (over) { over = 0; show(true); } };
+  // d > 0: towards the start (finger moves right / down)
+  const atEdge = (d) => {
+    const v = vertical(), pos = v ? el.scrollTop : el.scrollLeft;
+    const max = v ? el.scrollHeight - el.clientHeight : el.scrollWidth - el.clientWidth;
+    return max > 1 && ((d > 0 && pos <= 0.5) || (d < 0 && pos >= max - 1));
+  };
+  const pull = (d) => {
+    if (REDUCED_MOTION) return;
+    if (over) { const n = over + d; over = Math.sign(n) === Math.sign(over) ? clamp(n, -400, 400) : 0; show(false); }
+    else if (d && atEdge(d)) { over = d; show(false); }
+  };
+  if (!NATIVE_BOUNCE) {
+    const pos = (t) => (vertical() ? t.clientY : t.clientX);
+    el.addEventListener('touchstart', (e) => { last = e.touches.length === 1 ? pos(e.touches[0]) : null; if (last === null) release(); }, { passive: true });
+    el.addEventListener('touchmove', (e) => {
+      if (last === null || e.touches.length !== 1) return;
+      const c = pos(e.touches[0]); pull(c - last); last = c;
+    }, { passive: true });
+    const end = () => { last = null; release(); };
+    el.addEventListener('touchend', end); el.addEventListener('touchcancel', end);
+  }
+  return {
+    atEdge,
+    // a wheel step against the end: pull, and spring back when the wheel stops
+    kick(delta) { if (NATIVE_BOUNCE) return; pull(-delta * 0.6); clearTimeout(timer); timer = setTimeout(release, 110); }
+  };
+}
 /* Mouse wheel scrolls these rows sideways */
 function wheelSideways(el, skip) {
+  const b = bouncy(el, () => !!(skip && skip()));
   el.addEventListener('wheel', (e) => {
-    if (e.ctrlKey || (skip && skip())) return;
-    if (el.scrollWidth <= el.clientWidth + 1 || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
-    const max = el.scrollWidth - el.clientWidth;
-    if ((e.deltaY < 0 && el.scrollLeft <= 0) || (e.deltaY > 0 && el.scrollLeft >= max - 1)) return; // at the end: let the page scroll
+    if (e.ctrlKey) return;
+    const unit = e.deltaMode === 1 ? 32 : 1;
+    if (skip && skip()) { // a vertical list (photo grid)
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && b.atEdge(-e.deltaY)) { e.preventDefault(); b.kick(e.deltaY * unit); }
+      return;
+    }
+    if (el.scrollWidth <= el.clientWidth + 1) return; // nothing to scroll: the page scrolls
+    if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) { if (b.atEdge(-e.deltaX)) b.kick(e.deltaX * unit); return; }
     e.preventDefault();
-    el.scrollLeft += e.deltaY * (e.deltaMode === 1 ? 32 : 1);
+    if (b.atEdge(-e.deltaY)) { b.kick(e.deltaY * unit); return; } // at the end: bounce, the page stays
+    el.scrollLeft += e.deltaY * unit;
   }, { passive: false });
 }
 wheelSideways($('strip'), () => settings.stripMode === 'grid');

@@ -1,5 +1,11 @@
 # Changelog
 
+### 0.17.0 — 2026-12-07 — Deflate64 ZIPs, faster export, bouncing lists
+- ZIPs that Windows Explorer packed with "Deflate64" (it does so in large ZIPs) load completely — before, those photos were skipped silently (e.g. 307 of 361)
+- Export is faster: several photos are processed at once, and a ZIP is built from the saved photos directly instead of copying them all into memory first; exports of over 4 GB are written as ZIP64
+- Auto: a little warmer and more colourful (Temperature +7, Vibrance +4, Saturation +3), and a warm light is only partly corrected away
+- Scrolling lists (photo row, chips, looks) bounce a little at their ends, and the page no longer scrolls on when a list has reached its end (touch and mouse wheel)
+
 ### 0.16.1 — 2026-12-07 — Large ZIPs
 - ZIPs of several GB load: only the directory and each photo's own bytes are read, the ZIP is no longer read into memory as a whole (failed at about 2 GB)
 - ZIP64 archives (over 4 GB or 65,535 files) are supported
