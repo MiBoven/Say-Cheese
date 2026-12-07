@@ -442,3 +442,16 @@ canvas.scope { display: block; width: 100%; height: 150px; background: #0b0b0b; 
 .aspect-head { display: flex; gap: 8px; margin-bottom: 6px; }
 .aspect-head .btn { flex: 1; }
 .chips.wrap { flex-wrap: wrap; overflow: visible; }
+
+/* ---------- v0.13.0: select several photos ---------- */
+.sel-bar { display: inline-flex; gap: 6px; flex: 0 0 auto; }
+.sel-bar[hidden] { display: none; }
+.sel-btn { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px; border-radius: 13px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font-size: 12px; font-weight: 700; cursor: pointer; font-variant-numeric: tabular-nums; }
+.sel-btn svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+#selAllBtn { color: var(--accent); border-color: var(--accent); }
+.thumb .selc { position: absolute; bottom: 3px; right: 3px; width: 18px; height: 18px; border-radius: 50%; border: 2px solid #fff; background: rgba(0,0,0,.35); box-shadow: 0 0 0 1px rgba(0,0,0,.5); pointer-events: none; box-sizing: border-box; }
+.thumb.sel .selc { background: var(--accent); }
+.thumb.sel .selc::after { content: ""; position: absolute; left: 4.5px; top: 1.5px; width: 4px; height: 8px; border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.thumb.sel::before { content: ""; position: absolute; inset: 0; background: color-mix(in srgb, var(--accent) 22%, transparent); pointer-events: none; }
+.strip-wrap.selecting .thumb:not(.sel) img { opacity: .7; }
+.strip-wrap.selecting .thumb .tag { right: 23px; }

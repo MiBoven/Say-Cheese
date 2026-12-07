@@ -3,7 +3,7 @@
  */
 'use strict';
 
-const APP_VERSION = '0.12.1';
+const APP_VERSION = '0.13.0';
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const clone = (o) => JSON.parse(JSON.stringify(o));
@@ -1999,7 +1999,7 @@ function hideAlt() {
 }
 
 /* =========================================================
- * Strip (thumbnails) — tap = compare, double-tap = edit
+ * Strip (thumbnails) — tap = edit, double-tap = menu, long press / Ctrl+click = select several
  * ======================================================= */
 function makeThumb(item) {
   const b = document.createElement('button');
@@ -2034,12 +2034,16 @@ function isEdited(e) {
     g.rot || g.flipH || g.flipV || g.angle || !!g.crop || Object.keys(e.meta || {}).length > 0 || (e.heal || []).length > 0 || fxActive(e);
 }
 function updateStripMarks() {
+  for (const uid of [...selected]) if (!byUid(uid)) selected.delete(uid);
+  if (selMode && (!selected.size || !cur())) { selMode = false; selected.clear(); }
   for (const item of items) {
     const b = item.thumbEl;
     if (!b) continue;
     b.classList.toggle('current', item.uid === curUid);
     b.classList.toggle('compare', item.uid === compareUid);
-    b.querySelectorAll('.tag, .dot-ed, .mark').forEach((x) => x.remove());
+    b.classList.toggle('sel', selMode && selected.has(item.uid));
+    b.querySelectorAll('.tag, .dot-ed, .mark, .selc').forEach((x) => x.remove());
+    if (selMode) { const s = document.createElement('span'); s.className = 'selc'; b.appendChild(s); }
     if (item.uid === curUid) { const t = document.createElement('span'); t.className = 'tag'; t.textContent = 'EDIT'; b.appendChild(t); }
     if (item.uid === compareUid) {
       const t = document.createElement('span'); t.className = 'tag';
@@ -2056,6 +2060,17 @@ function updateStripMarks() {
     }
   }
   $('stripHint').hidden = items.length < 2;
+  $('stripHint').textContent = selMode
+    ? `Tap to select · Adjust, Looks and Remove go to all ${selected.size} selected photos · Crop and Touch only to the one you see`
+    : 'Tap to edit · double-tap for the menu · long press (or Ctrl+click) to select several';
+  $('stripWrap').classList.toggle('selecting', selMode);
+  $('selBar').hidden = !selMode;
+  if (selMode) {
+    const all = allSelected();
+    $('selAllBtn').innerHTML = SEL_ICON(all) + `<span>${selected.size}</span>`;
+    $('selAllBtn').title = all ? 'Unselect all (keep only the photo you see)' : 'Select all photos';
+  }
+  $('removeBtn').title = selMode && selected.size > 1 ? `Remove the ${selected.size} selected photos` : 'Remove this photo';
   const ci = cur();
   $('curName').textContent = ci ? (ci.name || 'Photo') : '';
   $('curName').title = ci ? (ci.name || '') : '';
@@ -2070,15 +2085,53 @@ function updateStripMarks() {
   const it = cur();
   $('markBtn').classList.toggle('active', !!(it && it.mark));
 }
-// tap = edit this photo · double-tap = mark it for comparing (VS) · long press = marks
+/* Multi-select: edits in Adjust and Looks (and Remove) go to all selected photos.
+ * Start: long press (phone) or Ctrl+click (desktop) — selects that photo and the current one.
+ * The current photo is always part of the selection; leaving it out moves "current" to another selected photo. */
+let selMode = false;
+const selected = new Set();
+function targets() {
+  const c = cur(); if (!c) return [];
+  return selMode ? items.filter((i) => selected.has(i.uid)) : [c];
+}
+function startSelect(uid) {
+  if (!cur()) return;
+  selMode = true;
+  selected.clear();
+  selected.add(curUid);
+  if (uid) selected.add(uid);
+  if (navigator.vibrate) navigator.vibrate(15);
+  updateStripMarks();
+}
+function endSelect() {
+  selMode = false;
+  selected.clear();
+  updateStripMarks();
+}
+function toggleSel(uid) {
+  if (!selected.has(uid)) { selected.add(uid); updateStripMarks(); return; }
+  selected.delete(uid);
+  if (!selected.size) { endSelect(); return; }
+  if (uid === curUid) { selectItem(items.find((i) => selected.has(i.uid)).uid); return; }
+  updateStripMarks();
+}
+function allSelected() { return items.length > 0 && items.every((i) => selected.has(i.uid)); }
+$('selAllBtn').addEventListener('click', () => {
+  if (allSelected()) { selected.clear(); selected.add(curUid); } else items.forEach((i) => selected.add(i.uid));
+  updateStripMarks();
+});
+$('selCancelBtn').addEventListener('click', endSelect);
+const SEL_ICON = (all) => '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/>' + (all ? '<path d="M8.5 8.5l7 7M15.5 8.5l-7 7"/>' : '') + '</svg>';
+
+// tap = edit this photo (in select mode: select it) · double-tap = menu · long press / Ctrl+click = select several
 let thumbTap = { uid: null, timer: null }, longPress = null, suppressClick = false;
 $('strip').addEventListener('pointerdown', (e) => {
-  suppressClick = false; // a long press whose click never arrived (menu opened on top) must not swallow this tap
+  suppressClick = false; // a long press whose click never arrived must not swallow this tap
   const b = e.target.closest('.thumb'); if (!b || !b.dataset.uid) return;
   longPress = { uid: b.dataset.uid, x: e.clientX, y: e.clientY, timer: setTimeout(() => {
     suppressClick = true; longPress = null;
-    if (navigator.vibrate) navigator.vibrate(15);
-    openMarkMenu(b.dataset.uid);
+    if (!byUid(b.dataset.uid)) return;
+    if (selMode) { if (navigator.vibrate) navigator.vibrate(15); toggleSel(b.dataset.uid); } else startSelect(b.dataset.uid);
   }, 500) };
 });
 $('strip').addEventListener('pointermove', (e) => {
@@ -2091,16 +2144,23 @@ $('strip').addEventListener('click', (e) => {
   if (!b || !b.dataset.uid) return;
   if (suppressClick) { suppressClick = false; return; }
   const uid = b.dataset.uid;
+  if (e.ctrlKey || e.metaKey) { // desktop: Ctrl+click starts the selection / adds or removes a photo
+    if (thumbTap.timer) clearTimeout(thumbTap.timer);
+    thumbTap = { uid: null, timer: null };
+    if (selMode) toggleSel(uid); else startSelect(uid);
+    return;
+  }
   if (thumbTap.uid === uid && thumbTap.timer) {
     clearTimeout(thumbTap.timer); thumbTap = { uid: null, timer: null };
-    if (uid === curUid) return;
-    compareUid = compareUid === uid ? null : uid;
-    updateStripMarks();
-    if (compareUid) toast('Hold the photo to compare', 1600);
+    openMarkMenu(uid);
     return;
   }
   if (thumbTap.timer) clearTimeout(thumbTap.timer);
-  thumbTap = { uid, timer: setTimeout(() => { thumbTap = { uid: null, timer: null }; selectItem(uid); }, 260) };
+  thumbTap = { uid, timer: setTimeout(() => {
+    thumbTap = { uid: null, timer: null };
+    if (!byUid(uid)) return;
+    if (selMode) toggleSel(uid); else selectItem(uid);
+  }, 260) };
 });
 
 /* Marks: needs cheese (clears itself on the next edit) · pleased me (stays) */
@@ -2113,17 +2173,22 @@ function openMarkMenu(uid) {
   const q = (a) => document.querySelector(`#markModal [data-act="${a}"]`);
   q('edit').hidden = uid === curUid;
   q('vs').hidden = uid === curUid;
-  q('vs').innerHTML = compareUid === uid ? '⇆ Stop comparing (VS)' : '⇆ Compare (VS) <small>— also by double-tap</small>';
+  q('vs').innerHTML = compareUid === uid ? '⇆ Stop comparing (VS)' : '⇆ Compare (VS) <small>— then hold the photo</small>';
+  const many = selMode && selected.has(uid) && selected.size > 1;
   q('remove').hidden = false;
+  q('remove').textContent = many ? `Remove ${selected.size} selected photos` : 'Remove photo';
   openModal('markModal');
 }
 document.querySelectorAll('#markModal [data-act]').forEach((b) => b.addEventListener('click', () => {
   const uid = markUid, act = b.dataset.act;
   closeModal('markModal');
-  if (!byUid(uid)) return;
+  const it = byUid(uid); if (!it) return;
   if (act === 'edit') selectItem(uid);
-  else if (act === 'vs') { compareUid = compareUid === uid ? null : uid; updateStripMarks(); }
-  else if (act === 'remove') { if (uid !== curUid) selectItem(uid); setTimeout(() => $('removeBtn').click(), 0); }
+  else if (act === 'vs') { compareUid = compareUid === uid ? null : uid; updateStripMarks(); if (compareUid) toast('Hold the photo to compare', 1600); }
+  else if (act === 'remove') {
+    const list = selMode && selected.has(uid) && selected.size > 1 ? targets() : [it];
+    setTimeout(() => askRemove(list), 0);
+  }
 }));
 document.querySelectorAll('#markModal [data-mark]').forEach((b) => b.addEventListener('click', () => {
   const it = byUid(markUid);
@@ -2138,6 +2203,7 @@ function selectItem(uid, force) {
   const prev = cur();
   if (prev && prev.uid !== uid && prev.fullBmp) { if (prev.fullBmp.close) prev.fullBmp.close(); prev.fullBmp = null; prev.fh = null; }
   curUid = uid;
+  if (selMode) selected.add(uid); // the photo you edit is always part of the selection
   resetZoom();
   if (compareUid === uid) compareUid = null;
   updateStripMarks();
@@ -2383,24 +2449,37 @@ function esc(s) { return String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<
 /* =========================================================
  * History (undo / redo) — one entry may touch several photos
  * ======================================================= */
-let pending = null; // { uid, before } while a ruler is dragged
-function beginEdit() { const it = cur(); if (it && !pending) pending = { uid: it.uid, before: clone(it.edits) }; }
+let pending = null; // { list: [{ uid, before }] } while a ruler is dragged (all selected photos)
+function beginEdit() { if (cur() && !pending) pending = { list: targets().map((x) => ({ uid: x.uid, before: clone(x.edits) })) }; }
 function endEdit() {
   if (!pending) return;
-  const it = byUid(pending.uid);
-  if (it && JSON.stringify(it.edits) !== JSON.stringify(pending.before)) {
-    pushHistory([{ uid: it.uid, before: pending.before, after: clone(it.edits) }]);
+  const changes = [], others = [];
+  for (const p of pending.list) {
+    const x = byUid(p.uid);
+    if (x && JSON.stringify(x.edits) !== JSON.stringify(p.before)) {
+      changes.push({ uid: x.uid, before: p.before, after: clone(x.edits) });
+      if (x.uid !== curUid) others.push(x);
+    }
   }
   pending = null;
+  if (changes.length) pushHistory(changes);
+  if (others.length) afterEditChange(others); // thumbnails of the other selected photos
   requestRender();
 }
-function editOnce(fn) {
+// multi = also apply to the other selected photos (Adjust and Looks); fn(edits, item)
+function editOnce(fn, multi) {
   const it = cur(); if (!it) return;
-  const before = clone(it.edits);
-  fn(it.edits);
-  if (JSON.stringify(before) !== JSON.stringify(it.edits)) pushHistory([{ uid: it.uid, before, after: clone(it.edits) }]);
-  afterEditChange([it]);
+  const list = multi ? targets() : [it], changes = [];
+  for (const x of list) {
+    const before = clone(x.edits);
+    fn(x.edits, x);
+    if (JSON.stringify(before) !== JSON.stringify(x.edits)) changes.push({ uid: x.uid, before, after: clone(x.edits) });
+  }
+  if (changes.length) pushHistory(changes);
+  afterEditChange(list);
 }
+// the photos a ruler move goes to: all selected ones, or the current photo
+function eachTarget(fn) { for (const x of targets()) fn(x.edits, x); }
 function dropEntryFrom(list, e) { const i = list.indexOf(e); if (i >= 0) list.splice(i, 1); }
 function forgetEntry(e) {
   for (const c of e.changes) { const st = hist.per.get(c.uid); if (st) { dropEntryFrom(st.undo, e); dropEntryFrom(st.redo, e); } }
@@ -2481,7 +2560,9 @@ let pasteScope = 'one';
 segment($('pasteScope'), 'scope', (s) => { pasteScope = s; });
 $('pasteBtn').addEventListener('click', () => {
   if (!clipboard) { toast('Copy the edits of a photo first'); return; }
-  pasteScope = items.length > 1 ? pasteScope : 'one';
+  pasteScope = items.length < 2 ? 'one' : selMode ? 'sel' : pasteScope === 'sel' ? 'one' : pasteScope;
+  $('pasteSelBtn').hidden = !selMode;
+  $('pasteSelBtn').textContent = `Selected (${selected.size})`;
   setSegment($('pasteScope'), 'scope', pasteScope);
   $('pasteScope').hidden = items.length < 2;
   $('pasteAutoRow').hidden = !clipboard.auto;
@@ -2489,7 +2570,7 @@ $('pasteBtn').addEventListener('click', () => {
 });
 $('pasteApply').addEventListener('click', () => {
   const parts = { adj: $('pasteAdj').checked, filter: $('pasteFilter').checked, geo: $('pasteGeo').checked };
-  const targets = pasteScope === 'all' ? items : pasteScope === 'others' ? items.filter((i) => i.uid !== curUid) : [cur()];
+  const targets = pasteScope === 'sel' && selMode ? items.filter((i) => selected.has(i.uid)) : pasteScope === 'all' ? items : pasteScope === 'others' ? items.filter((i) => i.uid !== curUid) : [cur()];
   const changes = [];
   for (const it of targets.filter(Boolean)) {
     const before = clone(it.edits);
@@ -2537,14 +2618,33 @@ function applyPin() {
 }
 $('pinBtn').addEventListener('click', () => { settings.pinned = !settings.pinned; saveSettings(); applyPin(); });
 
-$('removeBtn').addEventListener('click', async () => {
-  const it = cur(); if (!it) return;
-  if (!confirm(`Remove "${it.name || 'this photo'}" from the session?`)) return;
-  const idx = items.indexOf(it);
-  items.splice(idx, 1);
-  const li = previewLRU.indexOf(it); if (li >= 0) previewLRU.splice(li, 1);
-  DB.del('files', it.uid).catch(() => {});
-  if (compareUid === it.uid) compareUid = null;
+$('removeBtn').addEventListener('click', () => { if (cur()) askRemove(targets()); });
+function askRemove(list) {
+  list = list.filter(Boolean);
+  if (!list.length) return;
+  const q = list.length === 1 ? `Remove "${list[0].name || 'this photo'}" from the session?` : `Remove the ${list.length} selected photos from the session?`;
+  if (confirm(q)) removeItems(list);
+}
+function removeItems(list) {
+  const c = cur();
+  let idx = c ? items.indexOf(c) : 0;
+  const gone = new Set(list.map((x) => x.uid));
+  if (c && gone.has(c.uid)) { // the next photo that stays, else the one before
+    const rest = items.filter((x) => !gone.has(x.uid));
+    const after = items.slice(idx).find((x) => !gone.has(x.uid));
+    idx = after ? rest.indexOf(after) : rest.length - 1;
+  }
+  for (const it of list) {
+    const i = items.indexOf(it); if (i < 0) continue;
+    items.splice(i, 1);
+    const li = previewLRU.indexOf(it); if (li >= 0) previewLRU.splice(li, 1);
+    DB.del('files', it.uid).catch(() => {});
+    if (compareUid === it.uid) compareUid = null;
+    selected.delete(it.uid);
+    const st = hist.per.get(it.uid);
+    if (st) { [...st.undo, ...st.redo].forEach((e) => { e.changes = e.changes.filter((x) => x.uid !== it.uid); if (!e.changes.length) dropEntryFrom(hist.all, e); }); hist.per.delete(it.uid); }
+  }
+  if (selMode) { selMode = false; selected.clear(); }
   if (!items.length) {
     if (sessionId) DB.del('sessions', sessionId).catch(() => {});
     items = []; curUid = null; sessionId = null; histReset();
@@ -2552,13 +2652,13 @@ $('removeBtn').addEventListener('click', async () => {
     showStart();
     return;
   }
-  const st = hist.per.get(it.uid);
-  if (st) { [...st.undo, ...st.redo].forEach((e) => { e.changes = e.changes.filter((c) => c.uid !== it.uid); if (!e.changes.length) dropEntryFrom(hist.all, e); }); hist.per.delete(it.uid); }
+  const keepUid = c && !gone.has(c.uid) ? c.uid : items[Math.max(0, Math.min(idx, items.length - 1))].uid;
   curUid = null;
   renderStrip();
   items.forEach(updateThumb);
-  selectItem(items[Math.min(idx, items.length - 1)].uid, true);
-});
+  selectItem(keepUid, true);
+  if (list.length > 1) toast(`${list.length} photos removed`);
+}
 
 /* =========================================================
  * Tabs
@@ -2588,7 +2688,7 @@ function setTab(t) {
  * ======================================================= */
 const adjRuler = new Ruler($('adjRuler'), {
   onStart: beginEdit,
-  onChange: (v) => { const it = cur(); if (!it) return; it.edits.adj[adjTool] = v; $('adjValue').textContent = fmtSigned(v); updateChipDots(); requestRender(); },
+  onChange: (v) => { if (!cur()) return; eachTarget((ed) => { ed.adj[adjTool] = v; }); $('adjValue').textContent = fmtSigned(v); updateChipDots(); requestRender(); },
   onEnd: endEdit
 });
 const TOOL_HINTS = {
@@ -2642,7 +2742,7 @@ function syncAdjust() {
 }
 $('adjLabel').addEventListener('click', () => adjRuler.reset());
 // Reset all sliders to 0: also drop the auto profile and the look's slider part (otherwise e.g. a look's Saturation stays)
-$('resetAdjBtn').addEventListener('click', () => editOnce((ed) => { ed.auto = null; ed.filter = { id: 'none', strength: 100, inAdj: true }; compose(ed, {}); }));
+$('resetAdjBtn').addEventListener('click', () => editOnce((ed) => { ed.auto = null; ed.filter = { id: 'none', strength: 100, inAdj: true }; compose(ed, {}); }, true));
 
 /* =========================================================
  * Auto profiles — analyse each photo, then set the sliders
@@ -2937,12 +3037,13 @@ $('autoChips').addEventListener('click', (e) => {
   const b = e.target.closest('.chip'); if (!b) return;
   const it = cur(); if (!it) return;
   const id = b.dataset.id;
-  editOnce((ed) => { if (ed.auto && ed.auto.id === id) removeAuto(ed); else applyAuto(it, ed, id); });
+  const off = !!(it.edits.auto && it.edits.auto.id === id); // the photo you see decides: on or off for all selected
+  editOnce((ed, x) => { if (off) removeAuto(ed); else if (!(ed.auto && ed.auto.id === id)) applyAuto(x, ed, id); }, true);
 });
 const autoRuler = new Ruler($('autoStrengthRuler'), {
   min: 0, max: 150, def: 100, label: 50,
   onStart: beginEdit,
-  onChange: (v) => { const it = cur(); if (!it || !it.edits.auto) return; setAutoStrength(it.edits, v); $('autoStrengthValue').textContent = v; syncAdjust(); requestRender(); },
+  onChange: (v) => { const it = cur(); if (!it || !it.edits.auto) return; eachTarget((ed) => setAutoStrength(ed, v)); $('autoStrengthValue').textContent = v; syncAdjust(); requestRender(); },
   onEnd: endEdit
 });
 $('autoStrengthLabel').addEventListener('click', () => autoRuler.reset());
@@ -2975,7 +3076,7 @@ $('autoBox').addEventListener('toggle', () => {
 $('autoHint').addEventListener('click', (e) => {
   if ($('autoBox').open) e.preventDefault(); // tapping the hint applies the suggestion instead of folding
   const id = $('autoHint').dataset.id, it = cur();
-  if (id && it && !(it.edits.auto && it.edits.auto.id === id)) editOnce((ed) => applyAuto(it, ed, id));
+  if (id && it && !(it.edits.auto && it.edits.auto.id === id)) editOnce((ed, x) => { if (!(ed.auto && ed.auto.id === id)) applyAuto(x, ed, id); }, true);
 });
 // Auto on all photos: every photo gets its own suggested profile. Runs in small portions with a progress bar;
 // Cancel takes back everything (also the photos that were already done).
@@ -3053,7 +3154,7 @@ function saveOwnAuto(name) {
 const strengthRuler = new Ruler($('strengthRuler'), {
   min: 0, max: 100, def: 100,
   onStart: beginEdit,
-  onChange: (v) => { const it = cur(); if (!it) return; setFilterStrength(it.edits, v); $('strengthValue').textContent = v; syncAdjust(); requestRender(); },
+  onChange: (v) => { if (!cur()) return; eachTarget((ed) => { if (ed.filter.id !== 'none') setFilterStrength(ed, v); }); $('strengthValue').textContent = v; syncAdjust(); requestRender(); },
   onEnd: endEdit
 });
 $('strengthLabel').addEventListener('click', () => strengthRuler.reset());
@@ -3076,7 +3177,7 @@ function buildFilterGrid() {
 $('filterGrid').addEventListener('click', (e) => {
   const b = e.target.closest('.fcard'); if (!b) return;
   const id = b.dataset.id;
-  editOnce((ed) => { if (ed.filter.id !== id) setFilter(ed, id, 100); });
+  editOnce((ed) => { if (ed.filter.id !== id) setFilter(ed, id, 100); }, true);
 });
 let filterThumbTimer = null;
 function updateFilterThumbs() {
@@ -3185,7 +3286,7 @@ $('xmpInput').addEventListener('change', async () => {
       ed.auto = null;
       compose(ed, u);
     }
-  });
+  }, true);
   const extra = recipe && (recipe.mono || recipe.splitSh || recipe.splitHi);
   toast(`Profile "${px.name || f.name.replace(/\.xmp$/i, '')}" applied` + (extra ? ' — B&W/toning: import it under Filters' : ''), 3500);
 });
@@ -3411,13 +3512,13 @@ let fxTool = 'blur';
 const fxRuler = new Ruler($('fxRuler'), {
   min: 0, max: 100, def: 0, label: 25,
   onStart: beginEdit,
-  onChange: (v) => { const it = cur(); if (!it) return; const f = fxOf(it.edits); f[fxTool] = v; it.edits.fx = f; $('fxValue').textContent = v; updateFxChips(); requestRender(); },
+  onChange: (v) => { if (!cur()) return; eachTarget((ed) => { const f = fxOf(ed); f[fxTool] = v; ed.fx = f; }); $('fxValue').textContent = v; updateFxChips(); requestRender(); },
   onEnd: endEdit
 });
 $('fxLabel').addEventListener('click', () => fxRuler.reset());
 $('fxChips').addEventListener('click', (e) => {
   const b = e.target.closest('.chip'); if (!b) return;
-  if (b.dataset.fx === 'neg') { editOnce((ed) => { const f = fxOf(ed); f.neg = !f.neg; ed.fx = f; }); return; }
+  if (b.dataset.fx === 'neg') { if (!cur()) return; const on = !fxOf(cur().edits).neg; editOnce((ed) => { const f = fxOf(ed); f.neg = on; ed.fx = f; }, true); return; }
   fxTool = b.dataset.fx; syncFx();
 });
 function updateFxChips() {
@@ -3569,10 +3670,10 @@ scopeCanvas.addEventListener('pointerdown', (e) => {
 });
 scopeCanvas.addEventListener('pointermove', (e) => {
   if (!histDrag) return;
-  const it = cur(), t = TOOLS.find((x) => x.k === histDrag.key);
+  const t = TOOLS.find((x) => x.k === histDrag.key);
   const rc = scopeCanvas.getBoundingClientRect();
   const v = Math.round(clamp(histDrag.v0 + ((e.clientX - histDrag.x0) / rc.width) * 150, t.min, t.max));
-  it.edits.adj[histDrag.key] = v;
+  eachTarget((ed) => { ed.adj[histDrag.key] = v; });
   histDrag.label = t.n + ' ' + fmtSigned(v);
   if (adjTool === histDrag.key) syncAdjust(); else updateChipDots();
   requestRender();
@@ -3636,7 +3737,7 @@ function pickWhiteBalance(e) {
     u.temperature = Math.round(t) - (fp.temperature || 0) - (ap.temperature || 0);
     u.tint = Math.round(ti) - (fp.tint || 0) - (ap.tint || 0);
     compose(ed, u);
-  });
+  }, true);
   toast(`White balance set: Temperature ${fmtSigned(Math.round(t))}, Tint ${fmtSigned(Math.round(ti))}`, 2500);
 }
 
@@ -4184,6 +4285,7 @@ document.addEventListener('keydown', (e) => {
   else if (mod && (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey))) { e.preventDefault(); $('redoBtn').click(); }
   else if (mod && e.key.toLowerCase() === 'c') { $('copyBtn').click(); }
   else if (mod && e.key.toLowerCase() === 'v') { $('pasteBtn').click(); }
+  else if (e.key === 'Escape' && selMode && !document.querySelector('.modal-bg:not([hidden])')) endSelect();
   else if (e.key === ' ' && !e.repeat) { e.preventDefault(); if (tab === 'magic') spaceDown = true; else showAlt(); }
 });
 document.addEventListener('keyup', (e) => { if (e.key === ' ') { spaceDown = false; hideAlt(); } });

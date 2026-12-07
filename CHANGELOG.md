@@ -1,5 +1,12 @@
 # Changelog
 
+### 0.13.0 — 2026-12-07 — Select several photos
+- Select several photos: long press (phone) or Ctrl+click (desktop) selects that photo and the current one; tap more to add or remove
+- Two small buttons: select all (circle with the number, circle with a cross when all are selected) and Cancel (also Esc)
+- Adjust and Looks (sliders, Auto, Reset, white balance, .xmp, looks, strength, effects) apply to all selected photos as one undo step
+- Remove deletes all selected photos; Paste has a "Selected" target
+- Double-tap on a photo now opens the photo menu; Compare (VS) is in the menu
+
 ### 0.12.1 — 2026-12-07 — Reset fix
 - Reset all adjustments now really sets every slider to 0: the slider part of an active look is removed too (the look is set back to Original)
 

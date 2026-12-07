@@ -120,10 +120,14 @@
       <span class="cur-name" id="curName"></span>
       <span class="cur-pos" id="curPos"></span>
       <span class="strip-size-hint">Tile size: Ctrl + wheel / pinch</span>
+      <div class="sel-bar" id="selBar" hidden>
+        <button type="button" class="sel-btn" id="selAllBtn" title="Select all photos"></button>
+        <button type="button" class="sel-btn" id="selCancelBtn" title="End selecting (Esc)">Cancel</button>
+      </div>
     </div>
     <div class="strip" id="strip"></div>
     <div class="strip-handle" id="stripHandle" title="Drag to resize"></div>
-    <p class="strip-hint" id="stripHint">Tap to edit · double-tap to compare (VS) · long press to mark</p>
+    <p class="strip-hint" id="stripHint">Tap to edit · double-tap for the menu · long press (or Ctrl+click) to select several</p>
   </div>
 
   <div class="tabs" id="tabs">
@@ -305,7 +309,7 @@
   </div>
 </section>
 
-<footer>Say Cheese · <span class="ver">v0.12.1</span></footer>
+<footer>Say Cheese · <span class="ver">v0.13.0</span></footer>
 
 <!-- ============ Modals ============ -->
 <div class="modal-bg" id="pasteModal" hidden>
@@ -320,6 +324,7 @@
       <button type="button" class="seg-btn active" data-scope="one">This photo</button>
       <button type="button" class="seg-btn" data-scope="others">All others</button>
       <button type="button" class="seg-btn" data-scope="all">All</button>
+      <button type="button" class="seg-btn" data-scope="sel" id="pasteSelBtn" hidden>Selected</button>
     </div>
     <div class="btn-row">
       <button class="btn ghost" data-close>Cancel</button>
@@ -373,7 +378,7 @@
   <div class="modal about">
     <img src="/icons/logo-512.png" alt="" class="about-logo">
     <h2>Say Cheese</h2>
-    <p class="modal-sub">For someone you like to please · <span class="ver">v0.12.1</span></p>
+    <p class="modal-sub">For someone you like to please · <span class="ver">v0.13.0</span></p>
     <p>Edit photos right in your browser: light, color, filters, crop and straighten, copy edits to other photos and save them all at once.</p>
     <p>Press and hold the photo to see the original — or the photo you picked in the row below for comparing. Pinch, scroll or double-tap to zoom in.</p>
     <p class="small">Privacy: everything runs on your device. No photo is uploaded, no tracking. Your last sessions are stored only in this browser.</p>
@@ -386,7 +391,7 @@
     <h2 id="markTitle">Photo</h2>
     <div class="menu-list">
       <button class="btn ghost mark-opt" data-act="edit">✎ Edit this photo</button>
-      <button class="btn ghost mark-opt" data-act="vs">⇆ Compare (VS) <small>— also by double-tap</small></button>
+      <button class="btn ghost mark-opt" data-act="vs">⇆ Compare (VS) <small>— then hold the photo</small></button>
     </div>
     <p class="modal-sub">Mark</p>
     <button class="btn ghost mark-opt" data-mark="needs">🧀 Needs cheese <small>— disappears after your next edit</small></button>

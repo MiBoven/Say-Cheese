@@ -108,16 +108,21 @@ All other profiles use the same analysis and only add their own character:
 - **Tile size**: Ctrl + mouse wheel on the row (desktop) or pinch with two fingers
 - The **mouse wheel scrolls sideways** in the photo row (Row view), the Auto chips, the adjustment chips, the filters and the aspect ratios
 - **Tap** a photo in the row to edit it
-- **Double-tap** a photo to mark it for comparing (yellow, "VS") — holding the main photo then shows that photo instead of the original; double-tap again to unmark
+- **Compare (VS)** in the photo menu marks a photo for comparing (yellow, "VS") — holding the main photo then shows that photo instead of the original; choose it again to unmark
 - **Press and hold the main photo** to see the original (or the VS photo)
 - **Crop original** (button bottom-left on the photo): when on, the original is shown rotated, straightened and cropped like your edit, so you only compare the colours; when off, the full original is shown. The setting is remembered
 - **Blue dot** = photo has been edited
-- **Long press** a photo in the row (or the 🧀 button in the toolbar) opens the **photo menu**: Edit this photo, Compare (VS), the marks below, Remove photo:
+- **Double-tap / double-click** a photo in the row (or the 🧀 button in the toolbar) opens the **photo menu**: Edit this photo, Compare (VS), the marks below, Remove photo:
   - 🧀 **Needs cheese** — a reminder to come back to it; disappears automatically after your next edit of that photo
   - ✓ **Pleased me** (green) — stays; these photos can be exported on their own
 - Space bar works as "hold" on desktop
 
 ### Batch editing
+- **Select several photos**: long press a photo in the row (phone) or **Ctrl+click** it (desktop). That photo and the one you are editing get selected; then tap (or Ctrl+click) more photos to add or remove them
+  - Two small buttons appear next to the row: the **circle with the number** of selected photos selects all (a circle with a cross when all are selected: tap to keep only the photo you see), and **Cancel** (or Esc) ends selecting
+  - Everything you change in **Adjust** and **Looks** (sliders, Auto, Reset, white balance picker, .xmp profiles, looks and their strength, effects) goes to all selected photos at once, as one undo step; Auto still analyses each photo on its own
+  - **Remove** removes all selected photos; Paste offers "Selected" as a target
+  - Crop and Touch only change the photo you see
 - **Copy** the edits of a photo, then **Paste** them — choose what to paste (Light & color, Filter & effects, Crop & rotation — crop is off by default because every photo is different) and where (this photo, all others, all)
 - A paste to several photos is a single undo step
 
