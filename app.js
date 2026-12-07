@@ -3,7 +3,7 @@
  */
 'use strict';
 
-const APP_VERSION = '0.16.0';
+const APP_VERSION = '0.16.1';
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const clone = (o) => JSON.parse(JSON.stringify(o));
@@ -451,46 +451,71 @@ function makeZip(files) {
 /* ZIP reader — stored + deflate (via the browser's DecompressionStream) */
 const MIME_BY_EXT = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', avif: 'image/avif', gif: 'image/gif', bmp: 'image/bmp', heic: 'image/heic', heif: 'image/heif', tif: 'image/tiff', tiff: 'image/tiff' };
 const isZip = (f) => /zip/i.test(f.type || '') || /\.zip$/i.test(f.name || '');
+// Reads only the directory at the end and each photo's own bytes (file.slice), never the whole ZIP at once:
+// ZIPs of several GB work, and stored photos are not even copied. ZIP64 (over 4 GB / 65535 files) included.
 async function unzipImages(file, onProgress) {
-  const buf = new Uint8Array(await file.arrayBuffer());
-  const v = new DataView(buf.buffer);
+  const bytes = async (from, len) => new DataView(await file.slice(from, from + len).arrayBuffer());
+  const u64 = (dv, o) => dv.getUint32(o, true) + dv.getUint32(o + 4, true) * 0x100000000;
+  const size = file.size;
+  const tailLen = Math.min(size, 65557 + 20);
+  const tail = await bytes(size - tailLen, tailLen);
   let eocd = -1;
-  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) {
-    if (v.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  for (let i = tailLen - 22; i >= 0; i--) {
+    if (tail.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
   }
   if (eocd < 0) throw new Error('Not a valid ZIP file');
-  const n = v.getUint16(eocd + 10, true);
-  let p = v.getUint32(eocd + 16, true);
+  let n = tail.getUint16(eocd + 10, true);
+  let cdSize = tail.getUint32(eocd + 12, true), cdOff = tail.getUint32(eocd + 16, true);
+  if (eocd >= 20 && tail.getUint32(eocd - 20, true) === 0x07064b50) { // ZIP64 locator → ZIP64 end record
+    const z = await bytes(u64(tail, eocd - 20 + 8), 56);
+    if (z.getUint32(0, true) === 0x06064b50) { n = u64(z, 32); cdSize = u64(z, 40); cdOff = u64(z, 48); }
+  }
+  const cd = new Uint8Array(await file.slice(cdOff, cdOff + cdSize).arrayBuffer());
+  const v = new DataView(cd.buffer);
+  let p = 0;
   const out = [], xmps = [];
   let skipped = 0;
   const dec = new TextDecoder();
-  for (let k = 0; k < n && v.getUint32(p, true) === 0x02014b50; k++) {
+  for (let k = 0; k < n && p + 46 <= cd.length && v.getUint32(p, true) === 0x02014b50; k++) {
     if (onProgress && k % 5 === 0) { onProgress(k, n); await new Promise((r) => setTimeout(r, 0)); }
     if (loader.cancel) break;
     const flags = v.getUint16(p + 8, true), method = v.getUint16(p + 10, true);
     const time = v.getUint16(p + 12, true), date = v.getUint16(p + 14, true);
-    const csize = v.getUint32(p + 20, true);
+    let csize = v.getUint32(p + 20, true), usize = v.getUint32(p + 24, true);
     const nlen = v.getUint16(p + 28, true), elen = v.getUint16(p + 30, true), clen = v.getUint16(p + 32, true);
-    const lho = v.getUint32(p + 42, true);
-    const path = dec.decode(buf.subarray(p + 46, p + 46 + nlen));
+    let lho = v.getUint32(p + 42, true);
+    const path = dec.decode(cd.subarray(p + 46, p + 46 + nlen));
+    // ZIP64 extra field: the real sizes / offset for the fields set to 0xFFFFFFFF, in this order
+    for (let e = p + 46 + nlen, end = e + elen; e + 4 <= end;) {
+      const id = v.getUint16(e, true), len = v.getUint16(e + 2, true);
+      if (id === 0x0001) {
+        let q = e + 4;
+        if (usize === 0xFFFFFFFF) { usize = u64(v, q); q += 8; }
+        if (csize === 0xFFFFFFFF) { csize = u64(v, q); q += 8; }
+        if (lho === 0xFFFFFFFF) { lho = u64(v, q); }
+      }
+      e += 4 + len;
+    }
     p += 46 + nlen + elen + clen;
     const base = path.split('/').pop();
     if (!base || path.includes('__MACOSX') || base.startsWith('.')) continue;
     const ext = ((base.match(/\.([^.]+)$/) || [])[1] || '').toLowerCase();
     const isX = ext === 'xmp';
     if (!isX && !MIME_BY_EXT[ext]) continue;
-    if ((flags & 1) || csize === 0xFFFFFFFF || (method !== 0 && method !== 8)) { skipped++; continue; }
-    const start = lho + 30 + v.getUint16(lho + 26, true) + v.getUint16(lho + 28, true);
-    let data = buf.subarray(start, start + csize);
+    if ((flags & 1) || (method !== 0 && method !== 8)) { skipped++; continue; }
+    const lh = await bytes(lho, 30);
+    if (lh.getUint32(0, true) !== 0x04034b50) { skipped++; continue; }
+    const start = lho + 30 + lh.getUint16(26, true) + lh.getUint16(28, true);
+    let data = file.slice(start, start + csize); // a Blob: no copy for stored photos
     if (method === 8) {
       if (typeof DecompressionStream === 'undefined') { skipped++; continue; }
-      data = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
+      data = await new Response(data.stream().pipeThrough(new DecompressionStream('deflate-raw'))).blob();
     }
-    if (isX) { xmps.push({ path, text: new TextDecoder().decode(data) }); continue; }
+    if (isX) { xmps.push({ path, text: await data.text() }); continue; }
     const lm = new Date(((date >> 9) & 127) + 1980, ((date >> 5) & 15) - 1, date & 31, (time >> 11) & 31, (time >> 5) & 63, (time & 31) * 2).getTime();
-    const file = new File([data], base, { type: MIME_BY_EXT[ext], lastModified: lm });
-    file._path = path;
-    out.push(file);
+    const photo = new File([data], base, { type: MIME_BY_EXT[ext], lastModified: lm });
+    photo._path = path;
+    out.push(photo);
   }
   return { files: out, skipped, xmps };
 }
@@ -1575,13 +1600,17 @@ async function addFilesNow(fileList, opts = {}) {
   loader.cancel = false;
   let files = [];
   const xmps = [];
-  let zipSkipped = 0;
+  let zipSkipped = 0, zipFailed = false;
   for (const f of Array.from(fileList)) {
     if (isZip(f)) {
       try {
         const r = await unzipImages(f, (i, n) => loadUI(`Unpacking ${f.name || 'ZIP'}… ${i} of ${n}`, i, n));
         files.push(...r.files); xmps.push(...r.xmps); zipSkipped += r.skipped;
-      } catch (e) { toast(`"${f.name}" could not be read as ZIP.`); }
+      } catch (e) {
+        console.warn('ZIP could not be read', f.name, e);
+        zipFailed = true;
+        toast(`"${f.name}" could not be read as ZIP.`, 4000);
+      }
       if (loader.cancel) break;
     } else if (/\.xmp$/i.test(f.name || '')) {
       try { xmps.push({ path: f.name, text: await f.text() }); } catch (e) { /* ignore */ }
@@ -1589,7 +1618,7 @@ async function addFilesNow(fileList, opts = {}) {
   }
   if (xmps.length) files = pairSidecars(files, xmps);
   if (zipSkipped) toast(`${zipSkipped} file(s) in the ZIP were skipped (encrypted or unsupported).`, 4000);
-  if (!files.length || loader.cancel) { loadUI(null); if (!files.length && !zipSkipped && !loader.cancel) toast('Please choose photos or a ZIP with photos.'); return; }
+  if (!files.length || loader.cancel) { loadUI(null); if (!files.length && !zipSkipped && !zipFailed && !loader.cancel) toast('Please choose photos or a ZIP with photos.'); return; }
   if (!items.length && !opts.keepSession) newSession();
   const total = files.length;
   let added = 0, failed = 0, firstNew = null;

@@ -1,5 +1,10 @@
 # Changelog
 
+### 0.16.1 — 2026-12-07 — Large ZIPs
+- ZIPs of several GB load: only the directory and each photo's own bytes are read, the ZIP is no longer read into memory as a whole (failed at about 2 GB)
+- ZIP64 archives (over 4 GB or 65,535 files) are supported
+- When a ZIP can't be read, that message is no longer covered by "Please choose photos"
+
 ### 0.16.0 — 2026-12-07 — Loupe for the white balance picker
 - White balance picker: touch and slide, a loupe above the finger shows the spot magnified with the measured square; let go to pick (on desktop the loupe follows the mouse, click to pick)
 
