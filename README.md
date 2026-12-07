@@ -27,20 +27,25 @@ A privacy-friendly photo editor that runs entirely in your browser. Adjust light
 - **Load profile (.xmp)**: applies the values of a settings file to the current photo — a Say Cheese `.xmp` exactly, a Lightroom/Camera Raw preset approximately
 - Tools that are in use show their **value on the button** (e.g. `Shadows +13`), so you see at a glance what has been changed
 - **Filters put their values into the sliders** (like Auto): choosing "Warm" shows Temperature +25 and Vibrance +10 in the Adjust tab; the strength scale scales that part. Only what has no slider — black & white, sepia, colour toning of shadows/highlights and imported LUTs — stays as the filter's "look". Switching filters removes the old filter's part; **your own slider values always stay** (sliders = your values + filter + auto)
-- **Filters**: Vivid, Punch, Warm, Golden, Cool, Matte, Vintage, Cinema, Mono, Noir, Sepia — each with a strength scale; previews show your photo with your adjustments
+- **Looks tab — Filters**: Vivid, Punch, Warm, Golden, Cool, Matte, Vintage, Cinema, Mono, Noir, Sepia — each with a strength scale; previews show your photo with your adjustments
+- **Looks tab — Effects** on the whole photo: **Blur**, **Mosaic**, **Grain** (film grain, strongest in the mid-tones) — each with a scale, the value shows on its button — and **Negative** (on/off). Sizes are relative to the photo, so preview, zoom and export look the same. For only parts of the photo use the brushes in the Touch tab
 - **Own filters**: "Save current look as filter" stores the current light/color/filter look (marked with ★, name pre-filled as `Cheese 01`, `Cheese 02`, …); they stay in this browser and can be deleted again
-- **Crop**: free or fixed aspect ratio (Original, 1:1, 4:3, 3:4, 16:9, 9:16), drag corners/edges/the whole box, straighten (±45°, auto-zooms so no empty corners), rotate 90°, flip horizontally/vertically
+- **Crop**: free or a fixed format, drag corners/edges/the whole box, straighten (±45°, auto-zooms so no empty corners), rotate 90°, flip horizontally/vertically
+  - Main formats: Free, Original, 1:1, 5:4, 3:2, 4:3, 16:9 (widescreen), 21:9 (ultra-wide), DIN A
+  - **More formats**: photo prints with their size in cm (9 × 13, 10 × 15, 13 × 18, 15 × 20, 20 × 25, 20 × 30, 30 × 40, 30 × 45), DIN A6–A3 with cm, 2:1, 2.39:1 Cinema, 32:9 Super-Wide
+  - **⇄ Landscape / ⇅ Portrait** switches all formats (16:9 ↔ 9:16); a chosen format turns with it. It starts with the orientation of the photo
 - **Undo / Redo per photo**: every photo has its own history (30 steps by default) plus a limit for all photos together (1000 by default, oldest steps go first) — both in Settings; Ctrl+Z / Ctrl+Y on desktop
-- **Group actions** (paste to several photos, auto to all, metadata for all) are one step: undoing it on any of these photos takes it back on all of them — later edits on the other photos stay. A message says what was undone and on how many photos (e.g. "Paste undone on 4 photos")
+- **Group actions** (paste to several photos, Auto on all, metadata for all) are one step: undoing it on any of these photos takes it back on all of them — later edits on the other photos stay. A message says what was undone and on how many photos (e.g. "Paste undone on 4 photos")
 
-### Magic Eraser (Magic tab)
-- **Tap** a spot or **paint** over something to remove it — the area is filled from its surroundings (patch-based "content-aware fill": it searches matching pieces of texture nearby and stitches them in, with a gentle brightness match and a softened seam)
-- Best for small things on a calm background: spots, dust, blemishes, a cable in the sky, a post in a meadow. Large objects or people get smeary
-- **Brush size** on an infinity scale (4–150 px on screen), Alt + mouse wheel on desktop
-- **Gestures**: one finger paints, two fingers zoom/move. Mouse: left button paints, right button or Space + drag moves, wheel zooms
-- The painted area shows in red until the result is ready; filling runs in a background worker, so the app stays responsive
-- **Non-destructive**: only the strokes are stored (with undo, sessions and `.xmp`), applied to the original before crop and colour. Changing sliders or crop later keeps the magic; export recomputes it at full resolution. Holding the photo shows the original without magic
-- Magic is **not copied** with copy/paste (it belongs to spots of one photo). "Remove all magic on this photo" clears it
+### Touch tab (Magic Eraser, Blur and Mosaic brushes)
+All brush tools are in one tab, they share the **brush size** (4–150 px on screen, Alt + mouse wheel on desktop). **Gestures**: one finger paints, two fingers zoom/move. Mouse: left button paints, right button or Space + drag moves, wheel zooms. Zoom in for precision.
+
+- **✦ Magic Eraser**: **tap** a spot or **paint** over something to remove it — the area is filled from its surroundings (patch-based "content-aware fill": it searches matching pieces of texture nearby and stitches them in, with a gentle brightness match and a softened seam). Best for small things on a calm background: spots, dust, blemishes, a cable in the sky, a post in a meadow. Large objects or people get smeary. The painted area shows in red until the result is ready; filling runs in a background worker
+- **◌ Blur brush**: paint over what should be soft or unrecognisable — a busy background, faces, number plates
+- **▦ Mosaic brush**: paint over faces, names or number plates to pixelate them
+- For Blur and Mosaic: **Softness** (0–100 %) makes the edge of the brush fade into the photo instead of a hard cut; **Strength** applies to all blur (or mosaic) areas of this photo and can be changed later. Painted areas show in blue while painting
+- **Non-destructive**: only the strokes are stored (with undo, sessions and `.xmp`), placed on the photo itself — they turn and crop with it. Export recomputes everything at full resolution. Holding the photo shows the original
+- Painted areas are **not copied** with copy/paste (they belong to spots of one photo). "Remove all … on this photo" clears the areas of the selected tool
 
 ### Zoom
 - **Pinch** with two fingers or use the **mouse wheel** to zoom (1× – 8×), drag with one finger or the mouse to move around
@@ -50,10 +55,9 @@ A privacy-friendly photo editor that runs entirely in your browser. Adjust light
 - Holding the photo while zoomed shows the original/compare photo at the same zoom and position, and it can be moved too
 - Zoom is reset in the Crop tab
 
-### Scopes, Match & white balance (Adjust tab)
+### Scopes & white balance (Adjust tab)
 Ideas taken from Lightroom/Camera Raw, Photoshop and DaVinci Resolve:
 - **Scopes** (foldable, remembered): **Histogram** (red/green/blue + brightness, corner triangles light up on clipping) — **drag in it** like in Lightroom: left third = Shadows, middle = Exposure, right third = Highlights; **Waveform** (brightness across the photo); **RGB Parade** (red, green, blue side by side — equal heights on neutral areas = no colour cast); **Vectorscope** (hue and saturation, with the skin-tone line and colour targets)
-- **Match to reference** (like Photoshop's *Match Color* / Resolve's *Shot Match*): makes the current photo — or **all photos** — look like the reference by setting the normal sliders (Exposure, Contrast, Temperature, Tint, Saturation), step by step on a small copy. Choose what to match (Light, Colour, Saturation) and the strength. The reference is the photo set via long press → **Set as reference** (purple **REF** tag), otherwise the **VS** photo. One undo step, also for "all photos"
 - **White balance picker** (like Lightroom's eyedropper): tap something that should be white or grey — Temperature and Tint are set so that spot becomes neutral
 - **Clipping warning** (button on the photo): pure white areas (no detail left) red, pure black areas blue; areas where one colour channel is maxed out light red
 
@@ -92,7 +96,7 @@ All other profiles use the same analysis and only add their own character:
 - Tuned on real photos with very different light (sunset, backlight, shade, blue sky, underexposed evening): good photos are left (almost) alone
 - **Suggestion (✦)**: camera data (flash, ISO, shutter speed, time of day) and the analysis mark a fitting profile; tap the hint to apply it. Nothing is applied automatically
 - **Auto strength** (0–150 %) scales only the profile's part — your own slider tweaks stay
-- **Apply to all photos**: every photo is analysed on its own (unlike copy/paste of fixed values)
+- **✦ Auto on all photos**: every photo gets **its own suggested profile** and is analysed on its own. A progress bar shows how far it is; **Cancel** takes back everything, also the photos already done. One undo step for all photos. It runs in small portions (about 10 ms per photo), so the app stays responsive even with hundreds of photos
 - **Save as auto profile** (name pre-filled as `Cheese 01`, `Cheese 02`, …): stores the profile **plus your corrections**; on other photos it analyses again and adds your corrections on top. Own profiles are marked ★ and can be deleted
 - **Paste** offers "Auto profile (re-analysed for each photo)"
 - Filters stay on top: e.g. with Sepia, the profile still corrects brightness and contrast underneath the look
@@ -108,17 +112,17 @@ All other profiles use the same analysis and only add their own character:
 - **Press and hold the main photo** to see the original (or the VS photo)
 - **Crop original** (button bottom-left on the photo): when on, the original is shown rotated, straightened and cropped like your edit, so you only compare the colours; when off, the full original is shown. The setting is remembered
 - **Blue dot** = photo has been edited
-- **Long press** a photo in the row (or the 🧀 button in the toolbar) opens the **photo menu**: Edit this photo, Compare (VS), Set as reference, the marks below, Remove photo:
+- **Long press** a photo in the row (or the 🧀 button in the toolbar) opens the **photo menu**: Edit this photo, Compare (VS), the marks below, Remove photo:
   - 🧀 **Needs cheese** — a reminder to come back to it; disappears automatically after your next edit of that photo
   - ✓ **Pleased me** (green) — stays; these photos can be exported on their own
 - Space bar works as "hold" on desktop
 
 ### Batch editing
-- **Copy** the edits of a photo, then **Paste** them — choose what to paste (Light & color, Filter, Crop & rotation — crop is off by default because every photo is different) and where (this photo, all others, all)
+- **Copy** the edits of a photo, then **Paste** them — choose what to paste (Light & color, Filter & effects, Crop & rotation — crop is off by default because every photo is different) and where (this photo, all others, all)
 - A paste to several photos is a single undo step
 
 ### Filter files (.cube / .xmp)
-In the **Filters** tab:
+In the **Looks** tab:
 - **Import filter (.cube / .xmp)**: `.cube` 3D LUTs (sizes 2–65, e.g. from DaVinci Resolve, Photoshop, Affinity, many LUT packs) and Lightroom/Camera Raw presets (`.xmp`) become own filters (★) with a strength scale. 1D LUTs aren't supported
 - **Export look as .cube**: the current light/colour/filter look as a 33³ LUT — sharpness and vignette can't be part of a LUT
 - **Export look as .xmp**: a Lightroom/Camera Raw preset (group "Say Cheese") with the approximate values; LUT filters can only be exported as `.cube`
@@ -164,6 +168,7 @@ In fullscreen with a wide screen (e.g. 16:9) — or in any wide browser window f
 - Each photo is decoded with `createImageBitmap()` (EXIF orientation applied). For editing, a preview copy (1600 px by default) is used; only a few previews are kept in memory at once, so large batches stay light. A 200 px copy drives the thumbnails and filter previews.
 - **Geometry** (90° rotation, flips, straighten with automatic cover-zoom, crop) is a single canvas transform; crop is stored in normalised coordinates, so the same edit works at preview and full resolution.
 - **Pixel engine** (`processPixels`): white balance (temperature/tint) → a luminance tone curve built as a lookup table (exposure, shadows, highlights, contrast, fade) applied as a ratio to keep colors → saturation/vibrance → mono/sepia/split toning (filters) → vignette → a light unsharp mask. Filters are just recipes on top of these values, scaled by their strength.
+- **Effects** run after the pixel engine: painted Blur/Mosaic areas (a mask drawn on the photo at up to 2048 px, softened with a box blur, then turned/cropped with the same geometry and blended), whole-photo Blur (3 box blurs ≈ Gaussian), Mosaic (blocks aligned to the whole picture, so the zoomed view matches), Negative and Grain (a fixed noise pattern tied to the picture, so it doesn't flicker). Radii and block sizes are a share of the picture's shorter side.
 - While a scale is being dragged, the preview is calculated at half size for smooth feedback, then re-rendered sharp.
 - **Multi-core**: the pixel work runs on a pool of web workers (up to 8, one less than the CPU's threads) — each takes a horizontal stripe of the photo (with one extra row for sharpening, and the stripe's position for the vignette), so the result is bit-identical to the single-thread version. Used for the preview, the zoom detail, comparing and export. Small images and devices with few cores stay on the main thread. Only one preview render runs at a time; changes made meanwhile are drawn right after, so the newest slider value always wins.
 - Preview resolution (Settings): 1280 / 1600 (default) / 2048 px or **Original** — full size shows every detail without zooming in, but is slower and needs much more memory, so only 2 previews are kept instead of 4.

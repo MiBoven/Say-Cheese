@@ -3,7 +3,7 @@
  */
 'use strict';
 
-const APP_VERSION = '0.11.0';
+const APP_VERSION = '0.12.0';
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const clone = (o) => JSON.parse(JSON.stringify(o));
@@ -16,7 +16,7 @@ const DEFAULT_SETTINGS = {
   undo: 30, undoTotal: 1000, preview: 1600, format: 'jpg', quality: 92,
   keepMeta: true, zip: true, sessions: 3, pinned: false, fastDrag: false, cropOrig: false,
   stripMode: 'row', tile: 64, stripH: 220, brush: 24, rightW: 0,
-  scopeMode: 'hist', clipWarn: false, matchStrength: 100
+  scopeMode: 'hist', clipWarn: false, soft: 50, touchTool: 'magic'
 };
 let settings = Object.assign({}, DEFAULT_SETTINGS);
 try { Object.assign(settings, JSON.parse(localStorage.getItem('cheese-settings') || '{}')); } catch (e) { /* ignore */ }
@@ -507,12 +507,175 @@ const FILTERS = [
   { id: 'sepia', name: 'Sepia', p: { sepia: 85, fade: 10, contrast: -5 } }
 ];
 
+/* =========================================================
+ * Effects (0.12.0): Blur, Mosaic (whole photo or painted areas), Negative, Grain
+ * Applied after the colour work. Sizes are relative to the whole picture, so preview, zoom and export look alike.
+ * ======================================================= */
+const FX_DEFAULT = () => ({ blur: 0, mosaic: 0, grain: 0, neg: false, bBlur: 50, bMosaic: 50, strokes: [] });
+const fxOf = (ed) => Object.assign(FX_DEFAULT(), ed.fx || {});
+function fxActive(ed) {
+  const f = ed.fx;
+  return !!f && (f.blur > 0 || f.mosaic > 0 || f.grain > 0 || f.neg || (f.strokes || []).length > 0);
+}
+// box blur of one channel set (in place); 3 passes ≈ Gaussian
+function boxBlurRGBA(d, w, h, r, chans) {
+  r = Math.round(r);
+  if (r < 1) return;
+  const tmp = new Uint8ClampedArray(Math.max(w, h) * 4);
+  const pass = (len, count, stride, step) => {
+    for (let line = 0; line < count; line++) {
+      const base = line * stride;
+      for (const c of chans) {
+        let sum = 0;
+        for (let i = -r; i <= r; i++) sum += d[base + clamp(i, 0, len - 1) * step + c];
+        for (let i = 0; i < len; i++) {
+          tmp[i * 4 + c] = sum / (2 * r + 1);
+          sum += d[base + Math.min(len - 1, i + r + 1) * step + c] - d[base + Math.max(0, i - r) * step + c];
+        }
+        for (let i = 0; i < len; i++) d[base + i * step + c] = tmp[i * 4 + c];
+      }
+    }
+  };
+  for (let k = 0; k < 3; k++) { pass(w, h, w * 4, 4); pass(h, w, 4, w * 4); }
+}
+function blurCopy(d, w, h, r) {
+  const out = new Uint8ClampedArray(d);
+  boxBlurRGBA(out, w, h, r / 1.7, [0, 1, 2]); // 3 box passes of r/1.7 ≈ a Gaussian of about r
+  return out;
+}
+// mosaic: cells aligned to the whole picture (frame), so zoomed views match
+function mosaicCopy(d, w, h, cell, fr) {
+  const out = new Uint8ClampedArray(d);
+  const cx0 = Math.floor(fr.ox / cell), cy0 = Math.floor(fr.oy / cell);
+  const cx1 = Math.floor((fr.ox + w - 1) / cell), cy1 = Math.floor((fr.oy + h - 1) / cell);
+  for (let cy = cy0; cy <= cy1; cy++) {
+    const y0 = Math.max(0, Math.round(cy * cell - fr.oy)), y1 = Math.min(h, Math.round((cy + 1) * cell - fr.oy));
+    for (let cx = cx0; cx <= cx1; cx++) {
+      const x0 = Math.max(0, Math.round(cx * cell - fr.ox)), x1 = Math.min(w, Math.round((cx + 1) * cell - fr.ox));
+      if (x1 <= x0 || y1 <= y0) continue;
+      let r = 0, g = 0, b = 0, n = 0;
+      for (let y = y0; y < y1; y++) for (let x = x0, i = (y * w + x0) * 4; x < x1; x++, i += 4) { r += d[i]; g += d[i + 1]; b += d[i + 2]; n++; }
+      r /= n; g /= n; b /= n;
+      for (let y = y0; y < y1; y++) for (let x = x0, i = (y * w + x0) * 4; x < x1; x++, i += 4) { out[i] = r; out[i + 1] = g; out[i + 2] = b; }
+    }
+  }
+  return out;
+}
+function blendMasked(d, eff, mask) {
+  for (let k = 0, i = 0; k < mask.length; k++, i += 4) {
+    const m = mask[k];
+    if (!m) continue;
+    if (m === 255) { d[i] = eff[i]; d[i + 1] = eff[i + 1]; d[i + 2] = eff[i + 2]; continue; }
+    const a = m / 255, b = 1 - a;
+    d[i] = d[i] * b + eff[i] * a; d[i + 1] = d[i + 1] * b + eff[i + 1] * a; d[i + 2] = d[i + 2] * b + eff[i + 2] * a;
+  }
+}
+// One channel blur for the brush masks
+function boxBlur1(m, w, h, r) {
+  r = Math.round(r);
+  if (r < 1) return;
+  const tmp = new Float32Array(Math.max(w, h));
+  for (let k = 0; k < 3; k++) {
+    for (let y = 0; y < h; y++) {
+      const o = y * w; let s = 0;
+      for (let i = -r; i <= r; i++) s += m[o + clamp(i, 0, w - 1)];
+      for (let x = 0; x < w; x++) { tmp[x] = s / (2 * r + 1); s += m[o + Math.min(w - 1, x + r + 1)] - m[o + Math.max(0, x - r)]; }
+      for (let x = 0; x < w; x++) m[o + x] = tmp[x];
+    }
+    for (let x = 0; x < w; x++) {
+      let s = 0;
+      for (let i = -r; i <= r; i++) s += m[clamp(i, 0, h - 1) * w + x];
+      for (let y = 0; y < h; y++) { tmp[y] = s / (2 * r + 1); s += m[Math.min(h - 1, y + r + 1) * w + x] - m[Math.max(0, y - r) * w + x]; }
+      for (let y = 0; y < h; y++) m[y * w + x] = tmp[y];
+    }
+  }
+}
+// Brush mask of type t ('b' blur / 'm' mosaic), drawn on the photo itself, then turned/cropped like the photo.
+// out: { w, h } for a whole picture (preview/export) or { region, ow, oh } for a zoomed part.
+const maskCache = new Map();
+function fxMask(item, ed, t, out, full) {
+  const strokes = (ed.fx && ed.fx.strokes || []).filter((s) => s.t === t);
+  if (!strokes.length) return null;
+  const key = item.uid + '|' + t + '|' + JSON.stringify(strokes) + JSON.stringify(ed.geo) + JSON.stringify(out) + (full ? 'F' : '');
+  if (maskCache.has(key)) return maskCache.get(key);
+  const pw = item.w || (item.preview && item.preview.width) || 1000, ph = item.h || (item.preview && item.preview.height) || 1000;
+  const sc = Math.min(1, (out.ms || 2048) / Math.max(pw, ph));
+  const mw = Math.max(1, Math.round(pw * sc)), mh = Math.max(1, Math.round(ph * sc)), L = Math.max(mw, mh);
+  const c = document.createElement('canvas'); c.width = mw; c.height = mh;
+  const ctx = c.getContext('2d');
+  const m = new Float32Array(mw * mh);
+  for (const s of strokes) {
+    ctx.clearRect(0, 0, mw, mh);
+    const r = Math.max(1, s.r * L);
+    ctx.fillStyle = ctx.strokeStyle = '#fff'; ctx.lineWidth = r * 2; ctx.lineCap = ctx.lineJoin = 'round';
+    ctx.beginPath();
+    s.pts.forEach(([x, y], i) => (i ? ctx.lineTo(x * mw, y * mh) : ctx.moveTo(x * mw, y * mh)));
+    if (s.pts.length === 1) { ctx.arc(s.pts[0][0] * mw, s.pts[0][1] * mh, r, 0, Math.PI * 2); ctx.fill(); } else ctx.stroke();
+    const a = ctx.getImageData(0, 0, mw, mh).data;
+    const one = new Float32Array(mw * mh);
+    for (let k = 0; k < one.length; k++) one[k] = a[k * 4 + 3];
+    if (s.s > 0) boxBlur1(one, mw, mh, (s.s * r) / 2.2); // soft edge
+    for (let k = 0; k < m.length; k++) if (one[k] > m[k]) m[k] = one[k];
+  }
+  const img = ctx.createImageData(mw, mh);
+  for (let k = 0; k < m.length; k++) { img.data[k * 4] = img.data[k * 4 + 1] = img.data[k * 4 + 2] = 255; img.data[k * 4 + 3] = m[k]; }
+  ctx.putImageData(img, 0, 0);
+  let g;
+  if (out.region) g = drawGeometry(c, mw, mh, ed.geo, { region: out.region, ow: out.ow, oh: out.oh });
+  else {
+    const g0 = drawGeometry(c, mw, mh, ed.geo, { full });
+    g = document.createElement('canvas'); g.width = out.w; g.height = out.h;
+    g.getContext('2d').drawImage(g0, 0, 0, out.w, out.h);
+  }
+  const gd = g.getContext('2d').getImageData(0, 0, g.width, g.height).data;
+  const res = new Uint8Array(g.width * g.height);
+  let any = false;
+  for (let k = 0; k < res.length; k++) { res[k] = gd[k * 4 + 3]; if (res[k]) any = true; }
+  const val = any ? res : null;
+  if (maskCache.size > 12) maskCache.delete(maskCache.keys().next().value);
+  maskCache.set(key, val);
+  return val;
+}
+const hash2 = (x, y) => { let h = (x * 374761393 + y * 668265263) | 0; h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) & 0xffff) / 65535; };
+// d: rendered RGBA of w×h; frame: { fw, fh, ox, oy } = size of the whole picture at this scale and where this part sits
+// mout: how to build brush masks for this render (see fxMask)
+function applyEffects(item, ed, d, w, h, frame, mout, full) {
+  if (!fxActive(ed)) return;
+  const f = fxOf(ed);
+  const fr = frame || { fw: w, fh: h, ox: 0, oy: 0 };
+  const S = Math.min(fr.fw, fr.fh);
+  // painted areas
+  if (mout) {
+    const mb = f.bBlur > 0 && fxMask(item, ed, 'b', mout, full);
+    if (mb) blendMasked(d, blurCopy(d, w, h, (f.bBlur / 100) * 0.03 * S), mb);
+    const mm = f.bMosaic > 0 && fxMask(item, ed, 'm', mout, full);
+    if (mm) blendMasked(d, mosaicCopy(d, w, h, Math.max(2, (f.bMosaic / 100) * 0.05 * S), fr), mm);
+  }
+  // whole photo
+  if (f.blur > 0) d.set(blurCopy(d, w, h, (f.blur / 100) * 0.02 * S));
+  if (f.mosaic > 0) d.set(mosaicCopy(d, w, h, Math.max(2, (f.mosaic / 100) * 0.05 * S), fr));
+  if (f.neg) for (let i = 0; i < d.length; i += 4) { d[i] = 255 - d[i]; d[i + 1] = 255 - d[i + 1]; d[i + 2] = 255 - d[i + 2]; }
+  if (f.grain > 0) {
+    const gs = Math.max(1, S / 1300), amp = (f.grain / 100) * 60;
+    for (let y = 0, i = 0; y < h; y++) {
+      const gy = Math.floor((y + fr.oy) / gs);
+      for (let x = 0; x < w; x++, i += 4) {
+        const n = (hash2(Math.floor((x + fr.ox) / gs), gy) - 0.5) * amp;
+        const L = (d[i] * 0.2126 + d[i + 1] * 0.7152 + d[i + 2] * 0.0722) / 255;
+        const v = n * (1 - 0.7 * (2 * L - 1) * (2 * L - 1)); // strongest in the mid-tones, like film
+        d[i] += v; d[i + 1] += v; d[i + 2] += v;
+      }
+    }
+  }
+}
+
 const defaultEdits = () => ({
   adj: Object.fromEntries(TOOLS.map((t) => [t.k, 0])),
   filter: { id: 'none', strength: 100, inAdj: true },
   geo: { rot: 0, flipH: false, flipV: false, angle: 0, crop: null, aspect: 'free' },
   meta: {},
   heal: [], // Magic Eraser strokes: { pts: [[x, y]…] normalised to the photo, r: radius / longer side }
+  fx: FX_DEFAULT(), // effects; fx.strokes = painted Blur/Mosaic areas, stored like the Magic strokes plus t (type) and s (softness)
   auto: null // { id, strength, vals, offs } — what the auto profile added to adj
 });
 
@@ -1249,7 +1412,6 @@ let items = [];          // { uid, file, name, type, lastModified, seg, info, w,
 let curUid = null;
 let wideOn = null; // wide two-column layout active
 let compareUid = null;
-let refUid = null; // reference photo for "Match"
 let sessionId = null, sessionCreated = 0;
 let tab = 'adjust';
 let adjTool = 'exposure';
@@ -1344,6 +1506,7 @@ function addFiles(fileList, opts = {}) {
   loader.queue = loader.queue.then(async () => { if (fresh) await closeLoaded(true); return addFilesNow(list, opts); }).catch((e) => console.error(e));
   return loader.queue;
 }
+let job = null; // running batch job (Auto on all) — the progress bar's Cancel stops it
 function loadUI(text, done, total) {
   const box = $('loadBar');
   if (text == null) { box.hidden = true; return; }
@@ -1433,7 +1596,7 @@ async function addFilesNow(fileList, opts = {}) {
   updateStripMarks();
   await saveSessionNow();
 }
-$('loadCancel').addEventListener('click', () => { loader.cancel = true; $('loadText').textContent = 'Stopping…'; });
+$('loadCancel').addEventListener('click', () => { if (job) job.cancel = true; else loader.cancel = true; $('loadText').textContent = 'Stopping…'; });
 
 /* =========================================================
  * Views
@@ -1467,7 +1630,7 @@ async function closeLoaded(insideQueue = false) {
   if (!insideQueue) { loader.cancel = true; await loader.queue; }
   await saveSessionNow();
   items.forEach((i) => { if (i.fullBmp && i.fullBmp.close) i.fullBmp.close(); });
-  items = []; curUid = null; compareUid = null; refUid = null; sessionId = null;
+  items = []; curUid = null; compareUid = null; sessionId = null;
   previewLRU.length = 0; histReset();
   $('strip').innerHTML = '';
   broadcastHere();
@@ -1595,6 +1758,7 @@ async function renderNow(item) {
   if (!c.out) c.out = new ImageData(src.width, src.height);
   const data = c.out;
   await processParallel(src.data, data.data, src.width, src.height, effectiveParams(item.edits), (src.width / item.w) * (low ? 2 : 1));
+  applyEffects(item, item.edits, data.data, src.width, src.height, null, { w: src.width, h: src.height }, tab === 'crop');
   if (cur() !== item) return;
   lastRender = data;
   if (!showingAlt) putView(data);
@@ -1783,6 +1947,7 @@ async function renderDetail() {
   const d = ctx.getImageData(0, 0, ow, oh);
   const FW = ow / (x1 - x0), FH = oh / (y1 - y0);
   await processParallel(d.data, d.data, ow, oh, effectiveParams(item.edits), ow / regW, { fw: FW, fh: FH, ox: x0 * FW, oy: y0 * FH });
+  applyEffects(item, item.edits, d.data, ow, oh, { fw: FW, fh: FH, ox: x0 * FW, oy: y0 * FH }, { region: { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }, ow, oh }, false);
   if (token !== detailToken || showingAlt) return;
   detail.width = ow; detail.height = oh;
   detail.getContext('2d').putImageData(d, 0, 0);
@@ -1806,6 +1971,7 @@ async function showAlt() {
       const gs = geoSource(other, false, false).data;
       const out = new ImageData(gs.width, gs.height);
       await processParallel(gs.data, out.data, gs.width, gs.height, effectiveParams(other.edits), gs.width / other.w);
+      applyEffects(other, other.edits, out.data, gs.width, gs.height, null, { w: gs.width, h: gs.height }, false);
       if (!showingAlt) return;
       other.cmpCache = out;
       other.cmpKey = key;
@@ -1865,7 +2031,7 @@ function appendThumb(item) {
 function isEdited(e) {
   const g = e.geo || {};
   return TOOLS.some((t) => e.adj[t.k]) || (e.filter && e.filter.id !== 'none') ||
-    g.rot || g.flipH || g.flipV || g.angle || !!g.crop || Object.keys(e.meta || {}).length > 0 || (e.heal || []).length > 0;
+    g.rot || g.flipH || g.flipV || g.angle || !!g.crop || Object.keys(e.meta || {}).length > 0 || (e.heal || []).length > 0 || fxActive(e);
 }
 function updateStripMarks() {
   for (const item of items) {
@@ -1875,9 +2041,9 @@ function updateStripMarks() {
     b.classList.toggle('compare', item.uid === compareUid);
     b.querySelectorAll('.tag, .dot-ed, .mark').forEach((x) => x.remove());
     if (item.uid === curUid) { const t = document.createElement('span'); t.className = 'tag'; t.textContent = 'EDIT'; b.appendChild(t); }
-    if (item.uid === compareUid || item.uid === refUid) {
-      const t = document.createElement('span'); t.className = 'tag' + (item.uid === refUid ? ' ref' : '');
-      t.textContent = [item.uid === compareUid ? 'VS' : '', item.uid === refUid ? 'REF' : ''].filter(Boolean).join('·');
+    if (item.uid === compareUid) {
+      const t = document.createElement('span'); t.className = 'tag';
+      t.textContent = 'VS';
       if (item.uid !== curUid) b.appendChild(t);
     }
     if (isEdited(item.edits)) { const d = document.createElement('span'); d.className = 'dot-ed'; d.title = 'Edited'; b.appendChild(d); }
@@ -1895,12 +2061,12 @@ function updateStripMarks() {
   $('curName').title = ci ? (ci.name || '') : '';
   $('curPos').textContent = ci && items.length > 1 ? `${items.indexOf(ci) + 1} / ${items.length}` : '';
   $('allCount').textContent = items.length;
+  $('autoAllBtn').hidden = items.length < 2 || !!job;
   const pleased = items.filter((i) => i.mark === 'pleased').length;
   $('pleasedCount').textContent = pleased;
   $('pleasedSeg').hidden = !pleased;
   if (!pleased && exportScope === 'pleased') { exportScope = 'all'; setSegment($('scopeToggle'), 'scope', 'all'); }
   $('removeBtn').disabled = !items.length;
-  syncMatch();
   const it = cur();
   $('markBtn').classList.toggle('active', !!(it && it.mark));
 }
@@ -1948,7 +2114,6 @@ function openMarkMenu(uid) {
   q('edit').hidden = uid === curUid;
   q('vs').hidden = uid === curUid;
   q('vs').innerHTML = compareUid === uid ? '⇆ Stop comparing (VS)' : '⇆ Compare (VS) <small>— also by double-tap</small>';
-  q('ref').innerHTML = refUid === uid ? '◎ Clear reference' : '◎ Set as reference <small>— for "Match to reference"</small>';
   q('remove').hidden = false;
   openModal('markModal');
 }
@@ -1958,7 +2123,6 @@ document.querySelectorAll('#markModal [data-act]').forEach((b) => b.addEventList
   if (!byUid(uid)) return;
   if (act === 'edit') selectItem(uid);
   else if (act === 'vs') { compareUid = compareUid === uid ? null : uid; updateStripMarks(); }
-  else if (act === 'ref') { refUid = refUid === uid ? null : uid; updateStripMarks(); syncMatch(); scheduleSave(); if (refUid) toast('Reference set — use "Match" in the Adjust tab', 2500); }
   else if (act === 'remove') { if (uid !== curUid) selectItem(uid); setTimeout(() => $('removeBtn').click(), 0); }
 }));
 document.querySelectorAll('#markModal [data-mark]').forEach((b) => b.addEventListener('click', () => {
@@ -1970,6 +2134,7 @@ $('markBtn').addEventListener('click', () => { if (cur()) openMarkMenu(curUid); 
 
 function selectItem(uid, force) {
   if (uid === curUid && !force) return;
+  cropPortrait = null; // crop formats follow the new photo's orientation
   const prev = cur();
   if (prev && prev.uid !== uid && prev.fullBmp) { if (prev.fullBmp.close) prev.fullBmp.close(); prev.fullBmp = null; prev.fh = null; }
   curUid = uid;
@@ -1998,6 +2163,7 @@ function smallRender(item, editsOverride) {
   const ctx = g.getContext('2d');
   const d = ctx.getImageData(0, 0, g.width, g.height);
   processPixels(d.data, d.data, g.width, g.height, effectiveParams(edits), 0.4);
+  applyEffects(item, edits, d.data, g.width, g.height, null, { w: g.width, h: g.height, ms: 512 }, false);
   ctx.putImageData(d, 0, 0);
   return g;
 }
@@ -2261,7 +2427,7 @@ function pushHistory(changes, label) {
 // Field-wise: only parts that still look like the other side are changed back, so newer
 // edits on other photos survive when a shared step is undone.
 function revertFields(ed, from, to) {
-  for (const key of ['filter', 'geo', 'meta', 'auto', 'heal']) {
+  for (const key of ['filter', 'geo', 'meta', 'auto', 'heal', 'fx']) {
     if (JSON.stringify(from[key]) !== JSON.stringify(to[key]) && JSON.stringify(ed[key]) === JSON.stringify(from[key])) ed[key] = clone(to[key]);
   }
   for (const t of TOOLS) {
@@ -2331,7 +2497,11 @@ $('pasteApply').addEventListener('click', () => {
     const ed = it.edits;
     // own values from the source (Light & color) or kept from this photo
     const u = parts.adj ? userAdj(clip) : userAdj(ed);
-    if (parts.filter) ed.filter = Object.assign(clone(clip.filter), { inAdj: true });
+    if (parts.filter) {
+      ed.filter = Object.assign(clone(clip.filter), { inAdj: true });
+      const cf = fxOf(clip); // effects on the whole photo go along, painted areas stay with their photo
+      ed.fx = Object.assign(fxOf(ed), { blur: cf.blur, mosaic: cf.mosaic, grain: cf.grain, neg: cf.neg });
+    }
     else if (!ed.filter.inAdj) { /* legacy */ ed.filter = Object.assign({}, ed.filter, { inAdj: true }); }
     if (clip.auto && $('pasteAuto').checked && findAuto(clip.auto.id)) {
       ed.auto = null; compose(ed, u);
@@ -2375,7 +2545,6 @@ $('removeBtn').addEventListener('click', async () => {
   const li = previewLRU.indexOf(it); if (li >= 0) previewLRU.splice(li, 1);
   DB.del('files', it.uid).catch(() => {});
   if (compareUid === it.uid) compareUid = null;
-  if (refUid === it.uid) refUid = null;
   if (!items.length) {
     if (sessionId) DB.del('sessions', sessionId).catch(() => {});
     items = []; curUid = null; sessionId = null; histReset();
@@ -2794,8 +2963,8 @@ function syncAuto() {
     autoRuler.setValue(a.strength);
     $('autoStrengthValue').textContent = a.strength;
     $('autoDeleteBtn').hidden = !(findAuto(a.id) || {}).base;
-    $('autoAllBtn').hidden = items.length < 2;
   }
+  $('autoAllBtn').hidden = items.length < 2 || !!job;
 }
 try { if (localStorage.getItem('cheese-auto-open') === '0') $('autoBox').open = false; } catch (e) { /* ignore */ }
 $('autoBox').addEventListener('toggle', () => {
@@ -2807,21 +2976,47 @@ $('autoHint').addEventListener('click', (e) => {
   const id = $('autoHint').dataset.id, it = cur();
   if (id && it && !(it.edits.auto && it.edits.auto.id === id)) editOnce((ed) => applyAuto(it, ed, id));
 });
-$('autoAllBtn').addEventListener('click', () => {
-  const it = cur(); if (!it || !it.edits.auto) return;
-  const { id, strength } = it.edits.auto;
-  const changes = [];
+// Auto on all photos: every photo gets its own suggested profile. Runs in small portions with a progress bar;
+// Cancel takes back everything (also the photos that were already done).
+$('autoAllBtn').addEventListener('click', () => { if (!job) autoOnAll(); });
+async function autoOnAll() {
+  const list = items.slice(), N = list.length, changes = [], count = {};
+  job = { cancel: false };
+  $('autoAllBtn').hidden = true;
   showBusy(true);
-  for (const x of items) {
-    if (x === it) continue;
+  loadUI(`Auto: 0 / ${N} photos`, 0, N);
+  let t0 = performance.now();
+  for (let i = 0; i < N; i++) {
+    if (job.cancel) break;
+    const x = list[i];
+    if (!byUid(x.uid)) continue; // removed meanwhile
+    let id = 'auto';
+    try { id = suggestAuto(x) || 'auto'; } catch (e) { id = 'auto'; }
     const before = clone(x.edits);
-    applyAuto(x, x.edits, id, strength);
+    applyAuto(x, x.edits, id);
+    count[id] = (count[id] || 0) + 1;
     if (JSON.stringify(before) !== JSON.stringify(x.edits)) changes.push({ uid: x.uid, before, after: clone(x.edits) });
+    if (performance.now() - t0 > 30) { // let the app breathe and show progress
+      loadUI(`Auto: ${i + 1} / ${N} photos`, i + 1, N);
+      await pause(0);
+      t0 = performance.now();
+    }
   }
+  const cancelled = job.cancel;
+  if (cancelled) for (const c of changes) { const x = byUid(c.uid); if (x) x.edits = c.before; }
+  job = null;
+  loadUI(null);
   showBusy(false);
-  if (changes.length) { pushHistory(changes, 'Auto profile'); afterEditChange(changes.map((c) => byUid(c.uid))); }
-  toast(`${findAuto(id).name} applied to ${changes.length} more photo${changes.length === 1 ? '' : 's'} — each analysed individually`);
-});
+  if (cancelled) {
+    afterEditChange(changes.map((c) => byUid(c.uid)).filter(Boolean));
+    toast('Auto on all cancelled — nothing was changed');
+  } else {
+    if (changes.length) { pushHistory(changes, 'Auto on all'); afterEditChange(changes.map((c) => byUid(c.uid)).filter(Boolean)); }
+    const parts = Object.keys(count).sort((a, b) => count[b] - count[a]).map((k) => `${(findAuto(k) || { name: k }).name} ${count[k]}`);
+    toast(`Auto on ${N} photos — ${parts.join(' · ')}`, 4000);
+  }
+  syncAuto();
+}
 $('autoSaveBtn').addEventListener('click', () => openNameModal('auto'));
 $('autoDeleteBtn').addEventListener('click', () => {
   const it = cur(); if (!it || !it.edits.auto) return;
@@ -3120,7 +3315,7 @@ function strokeMove(e) {
 function drawStroke() {
   clearMagicLayer();
   if (!stroke) return;
-  mctx.strokeStyle = mctx.fillStyle = 'rgba(255, 70, 70, 0.5)';
+  mctx.strokeStyle = mctx.fillStyle = settings.touchTool === 'magic' ? 'rgba(255, 70, 70, 0.5)' : 'rgba(70, 150, 255, 0.45)';
   mctx.lineWidth = stroke.rView * 2; mctx.lineCap = mctx.lineJoin = 'round';
   mctx.beginPath();
   stroke.view.forEach(([x, y], i) => (i ? mctx.lineTo(x, y) : mctx.moveTo(x, y)));
@@ -3146,14 +3341,103 @@ function strokeCommit() {
   const pts = stroke.view.map(([x, y]) => { const q = viewToPhoto(x, y); return [r5(q.x), r5(q.y)]; });
   const r = r5((stroke.rView * p0.k / p0.sc) / p0.L);
   stroke = null;
-  editOnce((ed) => { ed.heal = [...(ed.heal || []), { pts, r }]; });
+  const tool = settings.touchTool;
+  if (tool === 'magic') editOnce((ed) => { ed.heal = [...(ed.heal || []), { pts, r }]; });
   // the red mark stays until the filled result is shown (see renderNow)
+  else editOnce((ed) => { const f = fxOf(ed); f.strokes = [...f.strokes, { t: tool, pts, r, s: settings.soft / 100 }]; ed.fx = f; });
 }
 $('magicClearBtn').addEventListener('click', () => {
-  const it = cur(); if (!it || !(it.edits.heal || []).length) { toast('No magic on this photo yet'); return; }
-  editOnce((ed) => { ed.heal = []; });
+  const it = cur(); if (!it) return;
+  const tool = settings.touchTool;
+  if (tool === 'magic') {
+    if (!(it.edits.heal || []).length) { toast('No magic on this photo yet'); return; }
+    editOnce((ed) => { ed.heal = []; });
+  } else {
+    const f = fxOf(it.edits);
+    if (!f.strokes.some((x) => x.t === tool)) { toast(`No ${TOUCH[tool].n.toLowerCase()} painted on this photo yet`); return; }
+    editOnce((ed) => { const g = fxOf(ed); g.strokes = g.strokes.filter((x) => x.t !== tool); ed.fx = g; });
+  }
   clearMagicLayer();
 });
+
+/* ---------- Touch tools: Magic Eraser, Blur brush, Mosaic brush ---------- */
+const TOUCH = {
+  magic: { n: 'Magic', clear: 'Remove all magic on this photo', hint: '<b>Magic Eraser</b> — tap a spot or paint over something to remove it; it is filled from its surroundings. Best for small things on a calm background (spots, dust, a cable in the sky). Zoom in for precision.' },
+  b: { n: 'Blur', key: 'bBlur', clear: 'Remove all blur on this photo', hint: '<b>Blur brush</b> — paint over what should be soft or unrecognisable (background, faces, number plates). Softness makes the edge of the brush fade into the photo. Strength applies to all blur areas of this photo.' },
+  m: { n: 'Mosaic', key: 'bMosaic', clear: 'Remove all mosaic on this photo', hint: '<b>Mosaic brush</b> — paint over faces, names or number plates to pixelate them. Softness blends the edge; Strength sets the size of the blocks for all mosaic areas of this photo.' }
+};
+if (!TOUCH[settings.touchTool]) settings.touchTool = 'magic';
+const softRuler = new Ruler($('softRuler'), {
+  min: 0, max: 100, def: 50, label: 25,
+  onChange: (v) => { settings.soft = v; $('softValue').textContent = v + ' %'; clearTimeout(softRuler.t); softRuler.t = setTimeout(saveSettings, 400); }
+});
+$('softLabel').addEventListener('click', () => softRuler.reset());
+const bStrRuler = new Ruler($('bStrRuler'), {
+  min: 1, max: 100, def: 50, label: 25,
+  onStart: beginEdit,
+  onChange: (v) => {
+    const it = cur(), T = TOUCH[settings.touchTool]; if (!it || !T.key) return;
+    const f = fxOf(it.edits); f[T.key] = v; it.edits.fx = f;
+    $('bStrValue').textContent = v; requestRender();
+  },
+  onEnd: endEdit
+});
+$('bStrLabel').addEventListener('click', () => bStrRuler.reset());
+$('touchTool').addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  settings.touchTool = b.dataset.tool; saveSettings(); syncTouch();
+  requestAnimationFrame(() => Ruler.redrawAll());
+});
+function syncTouch() {
+  const tool = settings.touchTool, T = TOUCH[tool];
+  $('touchTool').querySelectorAll('button').forEach((b) => b.classList.toggle('active', b.dataset.tool === tool));
+  $('touchHint').innerHTML = T.hint;
+  $('magicClearBtn').textContent = T.clear;
+  $('softBlock').hidden = tool === 'magic';
+  $('bStrBlock').hidden = tool === 'magic';
+  softRuler.setValue(settings.soft); $('softValue').textContent = settings.soft + ' %';
+  const it = cur();
+  if (T.key) { const v = it ? fxOf(it.edits)[T.key] : 50; bStrRuler.setValue(v); $('bStrValue').textContent = v; }
+}
+
+/* ---------- Effects on the whole photo (Looks tab) ---------- */
+const FX_TOOLS = {
+  blur: { n: 'Blur', hint: 'Softens the whole photo. To blur only parts (background, faces) paint with the Blur brush in the Touch tab.' },
+  mosaic: { n: 'Mosaic', hint: 'Turns the whole photo into coloured blocks. To pixelate only faces or number plates, paint with the Mosaic brush in the Touch tab.' },
+  grain: { n: 'Grain', hint: 'Film grain — a fine, even texture, strongest in the mid-tones, like analogue film.' }
+};
+let fxTool = 'blur';
+const fxRuler = new Ruler($('fxRuler'), {
+  min: 0, max: 100, def: 0, label: 25,
+  onStart: beginEdit,
+  onChange: (v) => { const it = cur(); if (!it) return; const f = fxOf(it.edits); f[fxTool] = v; it.edits.fx = f; $('fxValue').textContent = v; updateFxChips(); requestRender(); },
+  onEnd: endEdit
+});
+$('fxLabel').addEventListener('click', () => fxRuler.reset());
+$('fxChips').addEventListener('click', (e) => {
+  const b = e.target.closest('.chip'); if (!b) return;
+  if (b.dataset.fx === 'neg') { editOnce((ed) => { const f = fxOf(ed); f.neg = !f.neg; ed.fx = f; }); return; }
+  fxTool = b.dataset.fx; syncFx();
+});
+function updateFxChips() {
+  const it = cur(), f = it ? fxOf(it.edits) : FX_DEFAULT();
+  $('fxChips').querySelectorAll('.chip').forEach((b) => {
+    const k = b.dataset.fx;
+    if (k === 'neg') { b.classList.toggle('active', !!f.neg); return; }
+    b.classList.toggle('active', k === fxTool);
+    const v = f[k];
+    let cv = b.querySelector('.cv');
+    if (v && !cv) { cv = document.createElement('span'); cv.className = 'cv'; b.appendChild(cv); }
+    if (v) cv.textContent = v; else if (cv) cv.remove();
+  });
+}
+function syncFx() {
+  const it = cur(), f = it ? fxOf(it.edits) : FX_DEFAULT();
+  $('fxLabel').textContent = FX_TOOLS[fxTool].n;
+  $('fxHint').textContent = FX_TOOLS[fxTool].hint;
+  fxRuler.setValue(f[fxTool]); $('fxValue').textContent = f[fxTool];
+  updateFxChips();
+}
 
 /* =========================================================
  * Scopes (histogram, waveform, RGB parade, vectorscope)
@@ -3356,92 +3640,6 @@ function pickWhiteBalance(e) {
 }
 
 /* =========================================================
- * Match to reference (like Photoshop's Match Color / Resolve's Shot Match)
- * ======================================================= */
-const matchRuler = new Ruler($('matchStrengthRuler'), {
-  min: 0, max: 100, def: 100, label: 25,
-  onChange: (v) => { settings.matchStrength = v; $('matchStrengthValue').textContent = v; clearTimeout(matchRuler.t); matchRuler.t = setTimeout(saveSettings, 400); }
-});
-$('matchStrengthLabel').addEventListener('click', () => matchRuler.reset());
-$('matchBox').addEventListener('toggle', () => requestAnimationFrame(() => Ruler.redrawAll()));
-function matchRefItem() { return byUid(refUid) || byUid(compareUid) || null; }
-function syncMatch() {
-  const ref = matchRefItem(), it = cur();
-  const same = ref && it && ref.uid === it.uid;
-  $('matchRef').innerHTML = ref
-    ? `Reference: <b>${esc(ref.name || 'photo')}</b> ${refUid ? '(REF)' : '(VS photo)'}${same ? ' — pick another photo to edit' : ''}`
-    : 'No reference yet — long-press a photo → "Set as reference" (or double-tap one for VS).';
-  $('matchBtn').disabled = !ref || same;
-  $('matchAllBtn').disabled = !ref || items.length < 2;
-}
-// statistics of a rendered (edited) small image
-function lookStats(c) {
-  const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
-  const hist = new Uint32Array(256);
-  let n = 0, sumL = 0, sumSat = 0, nr = 0, ng = 0, nb = 0, nn = 0, mr = 0, mg = 0, mb = 0, mn = 0;
-  for (let i = 0; i < d.length; i += 4) {
-    if (d[i + 3] < 128) continue;
-    const r = d[i] / 255, g = d[i + 1] / 255, b = d[i + 2] / 255;
-    const L = 0.2126 * r + 0.7152 * g + 0.0722 * b, sat = Math.max(r, g, b) - Math.min(r, g, b);
-    hist[Math.min(255, (L * 255) | 0)]++; n++; sumL += L; sumSat += sat;
-    if (L > 0.12 && L < 0.92) { mr += r; mg += g; mb += b; mn++; if (sat < 0.25) { nr += r; ng += g; nb += b; nn++; } }
-  }
-  n = n || 1;
-  const pct = (q) => { let a = 0; for (let i = 0; i < 256; i++) { a += hist[i]; if (a >= q * n) return i / 255; } return 1; };
-  const neutral = nn > n * 0.03;
-  const cr = neutral ? nr / nn : mr / (mn || 1), cg = neutral ? ng / nn : mg / (mn || 1), cb = neutral ? nb / nn : mb / (mn || 1);
-  return { mid: 0.5 * pct(0.5) + 0.5 * sumL / n, p5: pct(0.05), p95: pct(0.95), sat: sumSat / n, rb: cr / Math.max(0.01, cb), gr: cg / Math.max(0.01, (cr + cb) / 2) };
-}
-// Adjust a photo's own slider values step by step until its look matches the reference
-function matchEdits(item, refStats, opts) {
-  const ed = clone(item.edits);
-  const u = userAdj(ed), start = Object.assign({}, u);
-  for (let iter = 0; iter < 5; iter++) {
-    compose(ed, u);
-    const st = lookStats(smallRender(item, ed));
-    if (opts.light) {
-      const L = clamp(st.mid, 0.02, 0.98), T = clamp(refStats.mid, 0.02, 0.98);
-      const m = (T * (1 - L)) / (L * (1 - T));
-      u.exposure = (u.exposure || 0) + (Math.log2(m) / 1.5) * 100 * 0.8;
-      u.contrast = (u.contrast || 0) + ((refStats.p95 - refStats.p5) - (st.p95 - st.p5)) * 90;
-    }
-    if (opts.color) {
-      const q = refStats.rb / Math.max(0.01, st.rb);
-      u.temperature = (u.temperature || 0) + ((q - 1) / (0.2 * (q + 1))) * 100 * 0.8;
-      const q2 = refStats.gr / Math.max(0.01, st.gr);
-      u.tint = (u.tint || 0) + ((1 - q2) / (0.12 + 0.04 * q2)) * 100 * 0.8;
-    }
-    if (opts.sat) u.saturation = (u.saturation || 0) + (refStats.sat / Math.max(0.01, st.sat) - 1) * 100 * 0.6;
-    for (const t of TOOLS) u[t.k] = clamp(u[t.k] || 0, t.min, t.max);
-  }
-  const k = opts.strength / 100;
-  for (const key of ['exposure', 'contrast', 'temperature', 'tint', 'saturation']) u[key] = start[key] + (u[key] - start[key]) * k;
-  compose(ed, u);
-  return ed;
-}
-function runMatch(all) {
-  const ref = matchRefItem(); if (!ref) return;
-  const opts = { light: $('mLight').checked, color: $('mColor').checked, sat: $('mSat').checked, strength: settings.matchStrength };
-  if (!opts.light && !opts.color && !opts.sat) { toast('Tick at least one of Light, Colour, Saturation'); return; }
-  const refStats = lookStats(smallRender(ref));
-  const targets = (all ? items : [cur()]).filter((x) => x && x.uid !== ref.uid);
-  const changes = [];
-  showBusy(true);
-  for (const it of targets) {
-    const before = clone(it.edits);
-    it.edits = matchEdits(it, refStats, opts);
-    if (JSON.stringify(before) !== JSON.stringify(it.edits)) changes.push({ uid: it.uid, before, after: clone(it.edits) });
-  }
-  showBusy(false);
-  if (!changes.length) { toast('Already matching'); return; }
-  pushHistory(changes, 'Match');
-  afterEditChange(changes.map((c) => byUid(c.uid)));
-  toast(changes.length === 1 ? `Matched to ${ref.name || 'reference'}` : `${changes.length} photos matched to ${ref.name || 'reference'}`);
-}
-$('matchBtn').addEventListener('click', () => runMatch(false));
-$('matchAllBtn').addEventListener('click', () => runMatch(true));
-
-/* =========================================================
  * Crop panel
  * ======================================================= */
 const angleRuler = new Ruler($('angleRuler'), {
@@ -3452,6 +3650,73 @@ const angleRuler = new Ruler($('angleRuler'), {
 });
 $('angleLabel').addEventListener('click', () => angleRuler.reset());
 
+// Crop formats: r = landscape ratio (width / height); portrait uses 1 / r. cm = print size (short × long side)
+const ASPECTS_MAIN = [
+  { id: 'free', lab: 'Free' }, { id: 'orig', lab: 'Original' },
+  { r: 1, lab: '1:1' }, { r: 5 / 4, lab: '5:4', pl: '4:5' }, { r: 3 / 2, lab: '3:2', pl: '2:3' }, { r: 4 / 3, lab: '4:3', pl: '3:4' },
+  { r: 16 / 9, lab: '16:9', pl: '9:16' }, { r: 21 / 9, lab: '21:9', pl: '9:21' }, { r: Math.SQRT2, lab: 'DIN A' }
+];
+const ASPECTS_MORE = [
+  { r: 13 / 9, lab: '9 × 13 cm' }, { r: 3 / 2, lab: '10 × 15 cm' }, { r: 18 / 13, lab: '13 × 18 cm' }, { r: 4 / 3, lab: '15 × 20 cm' },
+  { r: 5 / 4, lab: '20 × 25 cm' }, { r: 3 / 2, lab: '20 × 30 cm' }, { r: 4 / 3, lab: '30 × 40 cm' }, { r: 3 / 2, lab: '30 × 45 cm' },
+  { r: Math.SQRT2, lab: 'A6 · 10.5 × 14.8 cm' }, { r: Math.SQRT2, lab: 'A5 · 14.8 × 21 cm' }, { r: Math.SQRT2, lab: 'A4 · 21 × 29.7 cm' }, { r: Math.SQRT2, lab: 'A3 · 29.7 × 42 cm' },
+  { r: 2, lab: '2:1', pl: '1:2' }, { r: 2.39, lab: '2.39:1 Cinema', pl: '1:2.39 Cinema' }, { r: 32 / 9, lab: '32:9 Super-Wide', pl: '9:32' }
+];
+let cropPortrait = null; // null = follow the photo's own orientation
+function isPortraitMode(it) {
+  if (cropPortrait != null) return cropPortrait;
+  if (!it) return false;
+  const d = geoDims(it.w, it.h, it.edits.geo);
+  return d.H > d.W;
+}
+function buildAspectChips() {
+  const it = cur(), port = isPortraitMode(it);
+  const mk = (box, list) => {
+    box.innerHTML = '';
+    for (const a of list) {
+      const b = document.createElement('button');
+      b.className = 'chip';
+      b.dataset.aspect = a.id || (port && a.r !== 1 ? 1 / a.r : a.r).toFixed(6);
+      b.textContent = port && a.pl ? a.pl : a.lab;
+      box.appendChild(b);
+    }
+  };
+  mk($('aspectChips'), ASPECTS_MAIN);
+  mk($('aspectMore'), ASPECTS_MORE);
+  $('orientBtn').textContent = port ? '⇅ Portrait' : '⇄ Landscape';
+  markAspect();
+}
+function markAspect() {
+  const it = cur(); if (!it) return;
+  const a = it.edits.geo.aspect, v = parseFloat(a);
+  document.querySelectorAll('#aspectChips .chip, #aspectMore .chip').forEach((b) => {
+    const bv = parseFloat(b.dataset.aspect);
+    b.classList.toggle('active', b.dataset.aspect === a || (!isNaN(v) && !isNaN(bv) && Math.abs(bv - v) < 1e-4));
+  });
+}
+$('moreAspectBtn').addEventListener('click', () => {
+  const open = $('aspectMore').hidden;
+  $('aspectMore').hidden = !open;
+  $('moreAspectBtn').textContent = open ? 'Fewer formats ▴' : 'More formats ▾';
+  $('moreAspectBtn').setAttribute('aria-expanded', String(open));
+});
+$('orientBtn').addEventListener('click', () => {
+  const it = cur();
+  cropPortrait = !isPortraitMode(it);
+  // a chosen fixed format turns with it
+  if (it) {
+    const ar = aspectValue(it.edits.geo, it);
+    if (ar && Math.abs(ar - 1) > 1e-4 && (ar > 1) === cropPortrait) {
+      editOnce((ed) => {
+        ed.geo.aspect = (1 / ar).toFixed(6);
+        const { W, H } = geoDims(it.w, it.h, ed.geo);
+        const c = ed.geo.crop || { x: 0, y: 0, w: 1, h: 1 };
+        ed.geo.crop = fitAspectRect(1 / ar, W, H, c.x + c.w / 2, c.y + c.h / 2);
+      });
+    }
+  }
+  buildAspectChips();
+});
 function aspectValue(geo, item) {
   if (geo.aspect === 'free') return null;
   if (geo.aspect === 'orig') { const d = geoDims(item.w, item.h, geo); return d.W / d.H; }
@@ -3463,7 +3728,7 @@ function fitAspectRect(ar, W, H, cx = 0.5, cy = 0.5) {
   if (h > 1) { h = 1; w = (H * ar) / W; }
   return { x: clamp(cx - w / 2, 0, 1 - w), y: clamp(cy - h / 2, 0, 1 - h), w, h };
 }
-$('aspectChips').addEventListener('click', (e) => {
+function onAspectChip(e) {
   const b = e.target.closest('.chip'); if (!b) return;
   editOnce((ed) => {
     const it = cur();
@@ -3475,7 +3740,9 @@ $('aspectChips').addEventListener('click', (e) => {
       ed.geo.crop = fitAspectRect(ar, W, H, c.x + c.w / 2, c.y + c.h / 2);
     }
   });
-});
+}
+$('aspectChips').addEventListener('click', onAspectChip);
+$('aspectMore').addEventListener('click', onAspectChip);
 function rotate(dir) {
   editOnce((ed) => {
     ed.geo.rot = (ed.geo.rot + dir + 4) % 4;
@@ -3495,7 +3762,7 @@ function syncCrop() {
   const it = cur(); if (!it) return;
   angleRuler.setValue(it.edits.geo.angle);
   $('angleValue').textContent = it.edits.geo.angle.toFixed(1) + '°';
-  $('aspectChips').querySelectorAll('.chip').forEach((b) => b.classList.toggle('active', b.dataset.aspect === it.edits.geo.aspect));
+  buildAspectChips();
 }
 
 // Position the overlay exactly over the displayed canvas
@@ -3573,7 +3840,7 @@ window.addEventListener('resize', () => setTimeout(layoutCrop, 60));
   box.addEventListener('pointercancel', end);
 })();
 
-function syncPanels() { syncAuto(); syncAdjust(); syncFilters(); syncCrop(); updateHistoryButtons(); }
+function syncPanels() { syncAuto(); syncAdjust(); syncFilters(); syncFx(); syncTouch(); syncCrop(); updateHistoryButtons(); }
 
 /* =========================================================
  * Export
@@ -3654,6 +3921,7 @@ async function renderFull(item, fmt, quality) {
   const ctx = g.getContext('2d');
   const d = ctx.getImageData(0, 0, g.width, g.height);
   await processParallel(d.data, d.data, g.width, g.height, effectiveParams(item.edits), 1);
+  applyEffects(item, item.edits, d.data, g.width, g.height, null, { w: g.width, h: g.height, ms: 4096 }, false);
   ctx.putImageData(d, 0, 0);
   let blob = await new Promise((res) => g.toBlob(res, MIME[fmt], quality / 100));
   if (!blob) throw new Error('Encoding failed');
@@ -3756,7 +4024,7 @@ async function saveSessionNow() {
   try {
     const thumb = await new Promise((res) => smallRender(items[0]).toBlob(res, 'image/jpeg', 0.7));
     await DB.put('sessions', {
-      id: sessionId, created: sessionCreated, updated: Date.now(), current: curUid, ref: refUid, thumb,
+      id: sessionId, created: sessionCreated, updated: Date.now(), current: curUid, thumb,
       items: items.map((i) => ({ uid: i.uid, name: i.name, type: i.type, lastModified: i.lastModified, edits: i.edits, mark: i.mark || null }))
     });
     await pruneSessions();
@@ -3832,7 +4100,6 @@ async function restoreSession(id) {
   }
   if (!files.length) { toast('The photos of this session are no longer available.'); await DB.del('sessions', id); refreshSessions(); return; }
   sessionId = s.id; sessionCreated = s.created; histReset(); broadcastHere();
-  refUid = s.ref || null;
   await addFiles(files, { keepSession: true, fromSession: true, uids, edits, marks, current: s.current });
 }
 
@@ -4107,7 +4374,7 @@ document.addEventListener('fullscreenchange', () => setTimeout(applyLayout, 60))
 const sharedLaunch = new URLSearchParams(location.search).has('share');
 initHistory();
 brushRuler.setValue(settings.brush); $('brushValue').textContent = settings.brush + ' px';
-matchRuler.setValue(settings.matchStrength); $('matchStrengthValue').textContent = settings.matchStrength;
+
 syncScopeMode(); applyClip();
 applyStrip();
 applyLayout();

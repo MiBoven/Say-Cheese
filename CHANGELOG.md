@@ -1,5 +1,14 @@
 # Changelog
 
+### 0.12.0 — 2026-12-07 — Effects, brushes, crop formats, Auto on all
+- Auto on all photos: each photo gets its suggested profile, with progress bar and Cancel (takes everything back), one undo step
+- Tabs: Filters is now Looks (filters + effects), Magic is now Touch (all brush tools)
+- Effects on the whole photo: Blur, Mosaic, Grain, Negative
+- Blur and Mosaic brushes with Softness (soft brush edge) and Strength, non-destructive
+- Crop: more formats (5:4, 3:2, 21:9, DIN A, photo prints with cm, A6–A3, 2:1, Cinema, 32:9), "More formats" and a Landscape/Portrait switch
+- Paste can copy effects (painted areas stay with their photo)
+- Removed: Match to reference and the reference mark (REF)
+
 ### 0.11.0 — 2026-12-07 — Smart Auto
 - New Smart Auto: white balance from near-grey areas (partly), faces first for exposure, gentle highlights, shadows for faces in the shade, contrast against a grey veil, result checked on a small copy
 - Golden light and sunsets are recognised (also from the time of day in the camera data) and the warmth is kept and boosted

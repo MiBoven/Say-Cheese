@@ -128,9 +128,9 @@
 
   <div class="tabs" id="tabs">
     <button class="tab active" data-tab="adjust">Adjust</button>
-    <button class="tab" data-tab="filters">Filters</button>
+    <button class="tab" data-tab="filters">Looks</button>
     <button class="tab" data-tab="crop">Crop</button>
-    <button class="tab" data-tab="magic">Magic</button>
+    <button class="tab" data-tab="magic">Touch</button>
   </div>
 
   <!-- Adjust -->
@@ -146,30 +146,11 @@
       <canvas class="scope" id="scope"></canvas>
       <p class="tool-hint" id="scopeInfo"></p>
     </details>
-    <details class="auto-block" id="matchBox">
-      <summary class="auto-head"><b>Match</b> <span id="matchHint">make photos look alike</span></summary>
-      <p class="tool-hint" id="matchRef"></p>
-      <div class="match-opts">
-        <label class="check"><input type="checkbox" id="mLight" checked> Light</label>
-        <label class="check"><input type="checkbox" id="mColor" checked> Colour (white balance)</label>
-        <label class="check"><input type="checkbox" id="mSat" checked> Saturation</label>
-      </div>
-      <div class="ruler-block">
-        <div class="ruler-head">
-          <button class="ruler-label" id="matchStrengthLabel" title="Tap to reset">Match strength</button>
-          <span class="ruler-value" id="matchStrengthValue">100</span>
-        </div>
-        <canvas class="ruler" id="matchStrengthRuler"></canvas>
-      </div>
-      <div class="btn-row">
-        <button class="btn small" id="matchBtn">Match this photo</button>
-        <button class="btn ghost small" id="matchAllBtn">Match all photos</button>
-      </div>
-    </details>
     <button class="btn ghost small wb-btn" id="wbBtn">⊹ White balance picker <small>— tap something white or grey</small></button>
     <details class="auto-block" id="autoBox" open>
       <summary class="auto-head"><b>Auto</b> <span id="autoHint">analyses each photo — pick what fits</span></summary>
       <div class="chips" id="autoChips"></div>
+      <button class="btn ghost small" id="autoAllBtn" hidden>✦ Auto on all photos <small>— each gets its suggested profile</small></button>
       <div id="autoControls" hidden>
         <div class="ruler-block">
           <div class="ruler-head">
@@ -179,7 +160,6 @@
           <canvas class="ruler" id="autoStrengthRuler"></canvas>
         </div>
         <div class="btn-row">
-          <button class="btn ghost small" id="autoAllBtn">Apply to all photos</button>
           <button class="btn ghost small" id="autoSaveBtn">Save as auto profile</button>
         </div>
         <button class="btn ghost small danger" id="autoDeleteBtn" hidden>Delete this auto profile</button>
@@ -210,6 +190,21 @@
       </div>
       <canvas class="ruler" id="strengthRuler"></canvas>
     </div>
+    <h3 class="sub-head">Effects <span>on the whole photo — for parts, paint in the Touch tab</span></h3>
+    <div class="chips" id="fxChips">
+      <button class="chip" data-fx="blur">Blur</button>
+      <button class="chip" data-fx="mosaic">Mosaic</button>
+      <button class="chip" data-fx="grain">Grain</button>
+      <button class="chip toggle" data-fx="neg">Negative</button>
+    </div>
+    <div class="ruler-block">
+      <div class="ruler-head">
+        <button class="ruler-label" id="fxLabel" title="Tap to reset">Blur</button>
+        <span class="ruler-value" id="fxValue">0</span>
+      </div>
+      <canvas class="ruler" id="fxRuler"></canvas>
+      <p class="tool-hint" id="fxHint"></p>
+    </div>
     <div class="btn-row">
       <button class="btn ghost small" id="saveFilterBtn">Save current look as filter</button>
       <button class="btn ghost small danger" id="deleteFilterBtn" hidden>Delete this filter</button>
@@ -225,15 +220,12 @@
 
   <!-- Crop -->
   <div class="panel" id="panel-crop" hidden>
-    <div class="chips" id="aspectChips">
-      <button class="chip active" data-aspect="free">Free</button>
-      <button class="chip" data-aspect="orig">Original</button>
-      <button class="chip" data-aspect="1">1:1</button>
-      <button class="chip" data-aspect="1.3333333">4:3</button>
-      <button class="chip" data-aspect="0.75">3:4</button>
-      <button class="chip" data-aspect="1.7777778">16:9</button>
-      <button class="chip" data-aspect="0.5625">9:16</button>
+    <div class="aspect-head">
+      <button class="btn ghost small" id="orientBtn" title="Switch between landscape and portrait formats">⇄ Landscape</button>
+      <button class="btn ghost small" id="moreAspectBtn" aria-expanded="false">More formats ▾</button>
     </div>
+    <div class="chips" id="aspectChips"></div>
+    <div class="chips wrap" id="aspectMore" hidden></div>
     <div class="ruler-block">
       <div class="ruler-head">
         <button class="ruler-label" id="angleLabel" title="Tap to reset">Straighten</button>
@@ -250,15 +242,34 @@
     <button class="btn ghost small" id="resetCropBtn">Reset crop &amp; rotation</button>
   </div>
 
-  <!-- Magic -->
+  <!-- Touch (Magic Eraser, Blur and Mosaic brushes) -->
   <div class="panel" id="panel-magic" hidden>
-    <p class="tool-hint magic-hint"><b>Magic Eraser</b> — tap a spot or paint over something to remove it; it is filled from its surroundings. Best for small things on a calm background (spots, dust, a cable in the sky). Zoom in for precision.</p>
+    <div class="seg-mini touch-tools" id="touchTool">
+      <button type="button" data-tool="magic" class="active">✦ Magic Eraser</button>
+      <button type="button" data-tool="b">◌ Blur</button>
+      <button type="button" data-tool="m">▦ Mosaic</button>
+    </div>
+    <p class="tool-hint magic-hint" id="touchHint"></p>
     <div class="ruler-block">
       <div class="ruler-head">
         <button class="ruler-label" id="brushLabel" title="Tap to reset">Brush size</button>
         <span class="ruler-value" id="brushValue">24 px</span>
       </div>
       <canvas class="ruler" id="brushRuler"></canvas>
+    </div>
+    <div class="ruler-block" id="softBlock" hidden>
+      <div class="ruler-head">
+        <button class="ruler-label" id="softLabel" title="Tap to reset">Softness</button>
+        <span class="ruler-value" id="softValue">50 %</span>
+      </div>
+      <canvas class="ruler" id="softRuler"></canvas>
+    </div>
+    <div class="ruler-block" id="bStrBlock" hidden>
+      <div class="ruler-head">
+        <button class="ruler-label" id="bStrLabel" title="Tap to reset">Strength</button>
+        <span class="ruler-value" id="bStrValue">50</span>
+      </div>
+      <canvas class="ruler" id="bStrRuler"></canvas>
     </div>
     <p class="tool-hint" id="magicHow">One finger paints · two fingers zoom and move</p>
     <button class="btn ghost small" id="magicClearBtn">Remove all magic on this photo</button>
@@ -294,7 +305,7 @@
   </div>
 </section>
 
-<footer>Say Cheese · <span class="ver">v0.11.0</span></footer>
+<footer>Say Cheese · <span class="ver">v0.12.0</span></footer>
 
 <!-- ============ Modals ============ -->
 <div class="modal-bg" id="pasteModal" hidden>
@@ -302,7 +313,7 @@
     <h2>Paste edits</h2>
     <label class="check"><input type="checkbox" id="pasteAdj" checked> Light &amp; color</label>
     <label class="check" id="pasteAutoRow"><input type="checkbox" id="pasteAuto" checked> Auto profile (re-analysed for each photo)</label>
-    <label class="check"><input type="checkbox" id="pasteFilter" checked> Filter</label>
+    <label class="check"><input type="checkbox" id="pasteFilter" checked> Filter &amp; effects <small>(painted Blur/Mosaic areas stay)</small></label>
     <label class="check"><input type="checkbox" id="pasteGeo"> Crop &amp; rotation</label>
     <p class="modal-sub">Apply to</p>
     <div class="segment" id="pasteScope">
@@ -362,7 +373,7 @@
   <div class="modal about">
     <img src="/icons/logo-512.png" alt="" class="about-logo">
     <h2>Say Cheese</h2>
-    <p class="modal-sub">For someone you like to please · <span class="ver">v0.11.0</span></p>
+    <p class="modal-sub">For someone you like to please · <span class="ver">v0.12.0</span></p>
     <p>Edit photos right in your browser: light, color, filters, crop and straighten, copy edits to other photos and save them all at once.</p>
     <p>Press and hold the photo to see the original — or the photo you picked in the row below for comparing. Pinch, scroll or double-tap to zoom in.</p>
     <p class="small">Privacy: everything runs on your device. No photo is uploaded, no tracking. Your last sessions are stored only in this browser.</p>
@@ -376,7 +387,6 @@
     <div class="menu-list">
       <button class="btn ghost mark-opt" data-act="edit">✎ Edit this photo</button>
       <button class="btn ghost mark-opt" data-act="vs">⇆ Compare (VS) <small>— also by double-tap</small></button>
-      <button class="btn ghost mark-opt" data-act="ref">◎ Set as reference <small>— for "Match to reference"</small></button>
     </div>
     <p class="modal-sub">Mark</p>
     <button class="btn ghost mark-opt" data-mark="needs">🧀 Needs cheese <small>— disappears after your next edit</small></button>
