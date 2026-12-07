@@ -3,7 +3,7 @@
  */
 'use strict';
 
-const APP_VERSION = '0.14.0';
+const APP_VERSION = '0.15.0';
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const clone = (o) => JSON.parse(JSON.stringify(o));
@@ -1761,7 +1761,7 @@ async function collectEntries(entries, out, depth = 0) {
  * ======================================================= */
 const view = $('view');
 const vctx = view.getContext('2d');
-let renderQueued = false, lastRender = null, showingAlt = false;
+let renderQueued = false, lastRender = null, showingAlt = false, altImage = null; // altImage: what is shown while comparing (for the scopes)
 
 // One render at a time; changes made meanwhile are drawn right after (always the latest state)
 let rendering = false, renderAgain = false;
@@ -2033,12 +2033,14 @@ async function showAlt() {
     }
     putView(other.cmpCache);
     badge.textContent = 'Compare · ' + (other.name || 'photo');
+    setAltScopes(other.cmpCache, (other.name || 'the compared photo') + ' (VS)');
   } else {
     if (!item.preview) return;
     const src = settings.cropOrig ? drawGeometry(item.preview, item.preview.width, item.preview.height, item.edits.geo, { full: tab === 'crop' }) : item.preview;
     view.width = src.width; view.height = src.height;
     vctx.drawImage(src, 0, 0);
     badge.textContent = settings.cropOrig ? 'Original (cropped)' : 'Original';
+    setAltScopes(vctx.getImageData(0, 0, view.width, view.height), 'the original');
   }
   badge.hidden = false;
 }
@@ -2046,6 +2048,7 @@ function hideAlt() {
   clearTimeout(holdTimer);
   if (!showingAlt) return;
   showingAlt = false;
+  setAltScopes(null);
   $('compareBadge').hidden = true;
   if (lastRender) putView(lastRender);
   detail.style.visibility = '';
@@ -3624,18 +3627,27 @@ function syncScopeMode() {
   scopeCanvas.style.height = settings.scopeMode === 'vector' ? '220px' : '150px';
   scopeCanvas.style.cursor = settings.scopeMode === 'hist' ? 'ew-resize' : 'default';
 }
+// while holding to compare, the scopes show the original / VS photo
+const SCOPE_HINT = 'how light and colour are spread in the photo';
+function setAltScopes(img, label) {
+  altImage = img;
+  $('scopeHint').textContent = img ? 'now of ' + label : SCOPE_HINT;
+  $('scopesBox').classList.toggle('alt', !!img);
+  updateScopes();
+}
 function updateScopes() {
   if (scopeQueued) return;
   scopeQueued = true;
   requestAnimationFrame(() => { scopeQueued = false; drawScopes(); });
 }
 function drawScopes() {
-  if (!$('scopesBox').open || $('panel-adjust').hidden || !lastRender) return;
+  const src = showingAlt && altImage ? altImage : lastRender;
+  if (!$('scopesBox').open || $('panel-adjust').hidden || !src) return;
   const dpr = window.devicePixelRatio || 1;
   const W = Math.max(50, Math.round(scopeCanvas.clientWidth * dpr)), H = Math.max(50, Math.round(scopeCanvas.clientHeight * dpr));
   if (scopeCanvas.width !== W || scopeCanvas.height !== H) { scopeCanvas.width = W; scopeCanvas.height = H; }
   const ctx = scopeCanvas.getContext('2d');
-  const d = lastRender.data, iw = lastRender.width, ih = lastRender.height;
+  const d = src.data, iw = src.width, ih = src.height;
   const step = Math.max(1, Math.floor(Math.sqrt((iw * ih) / 160000))); // ~160k samples
   const mode = settings.scopeMode;
   ctx.fillStyle = '#0b0b0b'; ctx.fillRect(0, 0, W, H);

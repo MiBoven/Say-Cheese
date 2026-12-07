@@ -1,5 +1,9 @@
 # Changelog
 
+### 0.15.0 — 2026-12-07 — Scopes while comparing
+- While you hold the photo to compare, the scopes show the original or the VS photo (the hint turns yellow and says which)
+- White balance picker moved above the scopes, with a pipette icon
+
 ### 0.14.0 — 2026-12-07 — Folding animation, Suggested on all selected
 - Folding parts (Scopes, Auto, Recent sessions) and blocks that appear (Looks strength, Auto strength, buttons) slide open and closed; the speed is set in Settings (Folding speed, 0 = instant)
 - Auto: "Auto on all photos" is replaced by "Suggested on all selected" (shown while several photos are selected)

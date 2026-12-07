@@ -414,7 +414,8 @@ canvas.scope { display: block; width: 100%; height: 150px; background: #0b0b0b; 
 .scopes-block .tool-hint { margin-top: 6px; }
 #matchBox .ruler-block { background: var(--surface-2); }
 #matchBox .btn-row .btn { margin-bottom: 8px; }
-.wb-btn { margin-bottom: 12px; text-align: left; }
+.wb-btn { margin-bottom: 12px; text-align: left; display: flex; align-items: center; gap: 8px; }
+.wb-ico { width: 18px; height: 18px; flex: 0 0 auto; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .wb-btn small { color: var(--text-secondary); font-weight: 400; }
 .wb-btn.active { border-color: var(--accent); color: var(--accent); }
 .stage.picking { cursor: crosshair; }
@@ -456,3 +457,4 @@ canvas.scope { display: block; width: 100%; height: 150px; background: #0b0b0b; 
 .thumb.sel::before { content: ""; position: absolute; inset: 0; background: color-mix(in srgb, var(--accent) 22%, transparent); pointer-events: none; }
 .strip-wrap.selecting .thumb:not(.sel) img { opacity: .7; }
 .strip-wrap.selecting .thumb .tag { right: 23px; }
+#scopesBox.alt #scopeHint { color: #f5b301; }

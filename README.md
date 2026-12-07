@@ -109,7 +109,7 @@ All other profiles use the same analysis and only add their own character:
 - The **mouse wheel scrolls sideways** in the photo row (Row view), the Auto chips, the adjustment chips, the filters and the aspect ratios
 - **Tap** a photo in the row to edit it
 - **Compare (VS)** in the photo menu marks a photo for comparing (yellow, "VS") — holding the main photo then shows that photo instead of the original; choose it again to unmark
-- **Press and hold the main photo** to see the original (or the VS photo)
+- **Press and hold the main photo** to see the original (or the VS photo) — the scopes then show it too
 - **Crop original** (button bottom-left on the photo): when on, the original is shown rotated, straightened and cropped like your edit, so you only compare the colours; when off, the full original is shown. The setting is remembered
 - **Blue dot** = photo has been edited
 - **Double-tap / double-click** a photo in the row (or the 🧀 button in the toolbar) opens the **photo menu**: Edit this photo, Compare (VS), the marks below, Remove photo:
