@@ -438,8 +438,8 @@ canvas.scope { display: block; width: 100%; height: 150px; background: #0b0b0b; 
 .chip.toggle.active { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
 .touch-tools { display: flex; width: 100%; margin-bottom: 6px; }
 .touch-tools button { flex: 1; }
-#autoAllBtn { margin-top: 6px; }
-#autoAllBtn small { color: var(--text-secondary); font-weight: 400; }
+#autoSelBtn { margin-top: 6px; }
+#autoSelBtn small { color: var(--text-secondary); font-weight: 400; }
 .aspect-head { display: flex; gap: 8px; margin-bottom: 6px; }
 .aspect-head .btn { flex: 1; }
 .chips.wrap { flex-wrap: wrap; overflow: visible; }

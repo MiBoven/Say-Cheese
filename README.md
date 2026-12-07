@@ -35,7 +35,7 @@ A privacy-friendly photo editor that runs entirely in your browser. Adjust light
   - **More formats**: photo prints with their size in cm (9 × 13, 10 × 15, 13 × 18, 15 × 20, 20 × 25, 20 × 30, 30 × 40, 30 × 45), DIN A6–A3 with cm, 2:1, 2.39:1 Cinema, 32:9 Super-Wide
   - **⇄ Landscape / ⇅ Portrait** switches all formats (16:9 ↔ 9:16); a chosen format turns with it. It starts with the orientation of the photo
 - **Undo / Redo per photo**: every photo has its own history (30 steps by default) plus a limit for all photos together (1000 by default, oldest steps go first) — both in Settings; Ctrl+Z / Ctrl+Y on desktop
-- **Group actions** (paste to several photos, Auto on all, metadata for all) are one step: undoing it on any of these photos takes it back on all of them — later edits on the other photos stay. A message says what was undone and on how many photos (e.g. "Paste undone on 4 photos")
+- **Group actions** (paste to several photos, Suggested on all selected, metadata for all) are one step: undoing it on any of these photos takes it back on all of them — later edits on the other photos stay. A message says what was undone and on how many photos (e.g. "Paste undone on 4 photos")
 
 ### Touch tab (Magic Eraser, Blur and Mosaic brushes)
 All brush tools are in one tab, they share the **brush size** (4–150 px on screen, Alt + mouse wheel on desktop). **Gestures**: one finger paints, two fingers zoom/move. Mouse: left button paints, right button or Space + drag moves, wheel zooms. Zoom in for precision.
@@ -96,7 +96,7 @@ All other profiles use the same analysis and only add their own character:
 - Tuned on real photos with very different light (sunset, backlight, shade, blue sky, underexposed evening): good photos are left (almost) alone
 - **Suggestion (✦)**: camera data (flash, ISO, shutter speed, time of day) and the analysis mark a fitting profile; tap the hint to apply it. Nothing is applied automatically
 - **Auto strength** (0–150 %) scales only the profile's part — your own slider tweaks stay
-- **✦ Auto on all photos**: every photo gets **its own suggested profile** and is analysed on its own. A progress bar shows how far it is; **Cancel** takes back everything, also the photos already done. One undo step for all photos. It runs in small portions (about 10 ms per photo), so the app stays responsive even with hundreds of photos
+- **✦ Suggested on all selected** (shown while several photos are selected): every selected photo gets **its own suggested profile** and is analysed on its own. A progress bar shows how far it is; **Cancel** takes back everything, also the photos already done. One undo step for all photos. It runs in small portions (about 10 ms per photo), so the app stays responsive even with hundreds of photos
 - **Save as auto profile** (name pre-filled as `Cheese 01`, `Cheese 02`, …): stores the profile **plus your corrections**; on other photos it analyses again and adds your corrections on top. Own profiles are marked ★ and can be deleted
 - **Paste** offers "Auto profile (re-analysed for each photo)"
 - Filters stay on top: e.g. with Sepia, the profile still corrects brightness and contrast underneath the look
@@ -119,7 +119,7 @@ All other profiles use the same analysis and only add their own character:
 
 ### Batch editing
 - **Select several photos**: long press a photo in the row (phone) or **Ctrl+click** it (desktop). That photo and the one you are editing get selected; then tap (or Ctrl+click) more photos to add or remove them
-  - Two small buttons appear next to the row: the **circle with the number** of selected photos selects all (a circle with a cross when all are selected: tap to keep only the photo you see), and **Done** (or Esc) ends selecting
+  - Two small buttons appear next to the row: the **circle with the number** of selected photos selects all (a circle with a tick when all are selected: tap to keep only the photo you see), and **Done** (or Esc) ends selecting
   - Everything you change in **Adjust** and **Looks** (sliders, Auto, Reset, white balance picker, .xmp profiles, looks and their strength, effects) goes to all selected photos at once, as one undo step; Auto still analyses each photo on its own
   - **Remove** removes all selected photos; Paste offers "Selected" as a target
   - Crop and Touch only change the photo you see

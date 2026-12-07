@@ -1,5 +1,11 @@
 # Changelog
 
+### 0.14.0 — 2026-12-07 — Folding animation, Suggested on all selected
+- Folding parts (Scopes, Auto, Recent sessions) and blocks that appear (Looks strength, Auto strength, buttons) slide open and closed; the speed is set in Settings (Folding speed, 0 = instant)
+- Auto: "Auto on all photos" is replaced by "Suggested on all selected" (shown while several photos are selected)
+- "Reset all adjustments" is now "Reset selected adjustments"
+- Select all shows a circle with a tick when all photos are selected
+
 ### 0.13.0 — 2026-12-07 — Select several photos
 - Select several photos: long press (phone) or Ctrl+click (desktop) selects that photo and the current one; tap more to add or remove
 - Two small buttons: select all (circle with the number, circle with a cross when all are selected) and Done (also Esc)

@@ -3,7 +3,7 @@
  */
 'use strict';
 
-const APP_VERSION = '0.13.0';
+const APP_VERSION = '0.14.0';
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const clone = (o) => JSON.parse(JSON.stringify(o));
@@ -16,13 +16,68 @@ const DEFAULT_SETTINGS = {
   undo: 30, undoTotal: 1000, preview: 1600, format: 'jpg', quality: 92,
   keepMeta: true, zip: true, sessions: 3, pinned: false, fastDrag: false, cropOrig: false,
   stripMode: 'row', tile: 64, stripH: 220, brush: 24, rightW: 0,
-  scopeMode: 'hist', clipWarn: false, soft: 50, touchTool: 'magic'
+  scopeMode: 'hist', clipWarn: false, soft: 50, touchTool: 'magic', anim: 180
 };
 let settings = Object.assign({}, DEFAULT_SETTINGS);
 try { Object.assign(settings, JSON.parse(localStorage.getItem('cheese-settings') || '{}')); } catch (e) { /* ignore */ }
 function saveSettings() {
   try { localStorage.setItem('cheese-settings', JSON.stringify(settings)); } catch (e) { /* ignore */ }
 }
+
+/* =========================================================
+ * Folding animation: <details> and blocks that appear / disappear slide open and closed
+ * (settings.anim ms, 0 = instant). Everything below moves along.
+ * ======================================================= */
+const FOLD_PROPS = ['height', 'paddingTop', 'paddingBottom', 'marginTop', 'marginBottom'];
+function foldAnimate(el, from, to, done) {
+  if (el._fold) { el._fold.onfinish = null; el._fold.cancel(); }
+  el.style.overflow = 'hidden';
+  const a = el.animate([from, to], { duration: settings.anim, easing: 'cubic-bezier(.2,.7,.3,1)' });
+  el._fold = a;
+  a.onfinish = () => { el._fold = null; el.style.overflow = ''; if (done) done(); };
+}
+function foldBox(el) { // the element's full size, as keyframe
+  const cs = getComputedStyle(el), k = { opacity: 1 };
+  for (const p of FOLD_PROPS) k[p] = p === 'height' ? el.offsetHeight + 'px' : cs[p];
+  return k;
+}
+const FOLD_ZERO = { height: '0px', paddingTop: '0px', paddingBottom: '0px', marginTop: '0px', marginBottom: '0px', opacity: 0 };
+// show / hide a block with the folding animation (only when it really changes and is on screen)
+function showBlock(el, show) {
+  const vis = !el.hidden && !el._closing;
+  if (show === vis) return;
+  const animOk = settings.anim > 0 && el.parentElement && el.parentElement.offsetParent !== null;
+  if (show) {
+    el._closing = false;
+    if (el._fold) { el._fold.onfinish = null; el._fold.cancel(); el._fold = null; el.style.overflow = ''; }
+    el.hidden = false;
+    if (animOk) foldAnimate(el, FOLD_ZERO, foldBox(el));
+  } else {
+    if (!animOk || el.offsetParent === null) { if (el._fold) { el._fold.onfinish = null; el._fold.cancel(); el._fold = null; } el.style.overflow = ''; el._closing = false; el.hidden = true; return; }
+    el._closing = true;
+    foldAnimate(el, foldBox(el), FOLD_ZERO, () => { el._closing = false; el.hidden = true; });
+  }
+}
+// <details>: animate the height between closed (summary only) and open
+document.addEventListener('click', (e) => {
+  const sum = e.target.closest('summary');
+  if (!sum || e.defaultPrevented || settings.anim <= 0) return;
+  const d = sum.parentElement;
+  if (!d || d.tagName !== 'DETAILS' || d.offsetParent === null) return;
+  e.preventDefault();
+  const start = d.offsetHeight;
+  const opening = !d.open || d._foldClosing;
+  d._foldClosing = false;
+  if (d._fold) { d._fold.onfinish = null; d._fold.cancel(); d._fold = null; }
+  d.open = opening; const end = d.offsetHeight; // measure the end size
+  d.open = true;
+  if (opening) {
+    foldAnimate(d, { height: start + 'px' }, { height: end + 'px' });
+  } else {
+    d._foldClosing = true;
+    foldAnimate(d, { height: start + 'px' }, { height: end + 'px' }, () => { d._foldClosing = false; d.open = false; });
+  }
+});
 
 /* =========================================================
  * Theme, menu, fullscreen, modals, toast
@@ -1506,7 +1561,7 @@ function addFiles(fileList, opts = {}) {
   loader.queue = loader.queue.then(async () => { if (fresh) await closeLoaded(true); return addFilesNow(list, opts); }).catch((e) => console.error(e));
   return loader.queue;
 }
-let job = null; // running batch job (Auto on all) — the progress bar's Cancel stops it
+let job = null; // running batch job (Suggested on all selected) — the progress bar's Cancel stops it
 function loadUI(text, done, total) {
   const box = $('loadBar');
   if (text == null) { box.hidden = true; return; }
@@ -2076,7 +2131,7 @@ function updateStripMarks() {
   $('curName').title = ci ? (ci.name || '') : '';
   $('curPos').textContent = ci && items.length > 1 ? `${items.indexOf(ci) + 1} / ${items.length}` : '';
   $('allCount').textContent = items.length;
-  $('autoAllBtn').hidden = items.length < 2 || !!job;
+  showBlock($('autoSelBtn'), selMode && selected.size > 1 && !job);
   const pleased = items.filter((i) => i.mark === 'pleased').length;
   $('pleasedCount').textContent = pleased;
   $('pleasedSeg').hidden = !pleased;
@@ -2121,7 +2176,7 @@ $('selAllBtn').addEventListener('click', () => {
   updateStripMarks();
 });
 $('selCancelBtn').addEventListener('click', endSelect);
-const SEL_ICON = (all) => '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/>' + (all ? '<path d="M8.5 8.5l7 7M15.5 8.5l-7 7"/>' : '') + '</svg>';
+const SEL_ICON = (all) => '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/>' + (all ? '<path d="M7.8 12.3l2.9 2.9 5.5-6"/>' : '') + '</svg>';
 
 // tap = edit this photo (in select mode: select it) · double-tap = menu · long press / Ctrl+click = select several
 let thumbTap = { uid: null, timer: null }, longPress = null, suppressClick = false;
@@ -3060,13 +3115,13 @@ function syncAuto() {
   const sp = findAuto(sug);
   $('autoHint').textContent = sp ? 'suggested: ' + sp.name + ' (tap)' : 'analyses each photo — pick what fits';
   $('autoHint').dataset.id = sp ? sp.id : '';
-  $('autoControls').hidden = !a;
+  showBlock($('autoControls'), !!a);
   if (a) {
     autoRuler.setValue(a.strength);
     $('autoStrengthValue').textContent = a.strength;
     $('autoDeleteBtn').hidden = !(findAuto(a.id) || {}).base;
   }
-  $('autoAllBtn').hidden = items.length < 2 || !!job;
+  showBlock($('autoSelBtn'), selMode && selected.size > 1 && !job);
 }
 try { if (localStorage.getItem('cheese-auto-open') === '0') $('autoBox').open = false; } catch (e) { /* ignore */ }
 $('autoBox').addEventListener('toggle', () => {
@@ -3078,13 +3133,14 @@ $('autoHint').addEventListener('click', (e) => {
   const id = $('autoHint').dataset.id, it = cur();
   if (id && it && !(it.edits.auto && it.edits.auto.id === id)) editOnce((ed, x) => { if (!(ed.auto && ed.auto.id === id)) applyAuto(x, ed, id); }, true);
 });
-// Auto on all photos: every photo gets its own suggested profile. Runs in small portions with a progress bar;
-// Cancel takes back everything (also the photos that were already done).
-$('autoAllBtn').addEventListener('click', () => { if (!job) autoOnAll(); });
-async function autoOnAll() {
-  const list = items.slice(), N = list.length, changes = [], count = {};
+// Suggested on all selected: every selected photo gets its own suggested profile. Runs in small portions with a
+// progress bar; Cancel takes back everything (also the photos that were already done).
+$('autoSelBtn').addEventListener('click', () => { if (!job && selMode) autoOnList(targets()); });
+async function autoOnList(list) {
+  list = list.slice();
+  const N = list.length, changes = [], count = {};
   job = { cancel: false };
-  $('autoAllBtn').hidden = true;
+  showBlock($('autoSelBtn'), false);
   showBusy(true);
   loadUI(`Auto: 0 / ${N} photos`, 0, N);
   let t0 = performance.now();
@@ -3111,9 +3167,9 @@ async function autoOnAll() {
   showBusy(false);
   if (cancelled) {
     afterEditChange(changes.map((c) => byUid(c.uid)).filter(Boolean));
-    toast('Auto on all cancelled — nothing was changed');
+    toast('Auto cancelled — nothing was changed');
   } else {
-    if (changes.length) { pushHistory(changes, 'Auto on all'); afterEditChange(changes.map((c) => byUid(c.uid)).filter(Boolean)); }
+    if (changes.length) { pushHistory(changes, 'Suggested auto'); afterEditChange(changes.map((c) => byUid(c.uid)).filter(Boolean)); }
     const parts = Object.keys(count).sort((a, b) => count[b] - count[a]).map((k) => `${(findAuto(k) || { name: k }).name} ${count[k]}`);
     toast(`Auto on ${N} photos — ${parts.join(' · ')}`, 4000);
   }
@@ -3209,7 +3265,7 @@ function syncFilters() {
   const it = cur(); if (!it) return;
   const id = findFilter(it.edits.filter.id).id;
   $('filterGrid').querySelectorAll('.fcard').forEach((b) => b.classList.toggle('active', b.dataset.id === id));
-  $('strengthBlock').hidden = id === 'none';
+  showBlock($('strengthBlock'), id !== 'none');
   strengthRuler.setValue(it.edits.filter.strength);
   $('strengthValue').textContent = it.edits.filter.strength;
   $('deleteFilterBtn').hidden = !id.startsWith('u_');
@@ -4245,6 +4301,7 @@ function openSettings() {
   $('setMeta').checked = settings.keepMeta;
   $('setZip').checked = settings.zip;
   $('setSessions').value = settings.sessions;
+  $('setAnim').value = settings.anim;
   $('setFastDrag').checked = !!settings.fastDrag;
   openModal('settingsModal');
 }
@@ -4260,6 +4317,7 @@ function applySettingsForm() {
   settings.zip = $('setZip').checked;
   settings.fastDrag = $('setFastDrag').checked;
   settings.sessions = clamp(parseInt($('setSessions').value, 10), 0, 10);
+  settings.anim = clamp(parseInt($('setAnim').value, 10) || 0, 0, 1000);
   if (isNaN(settings.sessions)) settings.sessions = 3;
   saveSettings();
   for (const st of hist.per.values()) while (st.undo.length > settings.undo) st.undo.shift();
