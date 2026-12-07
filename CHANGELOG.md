@@ -1,5 +1,8 @@
 # Changelog
 
+### 0.12.1 — 2026-12-07 — Reset fix
+- Reset all adjustments now really sets every slider to 0: the slider part of an active look is removed too (the look is set back to Original)
+
 ### 0.12.0 — 2026-12-07 — Effects, brushes, crop formats, Auto on all
 - Auto on all photos: each photo gets its suggested profile, with progress bar and Cancel (takes everything back), one undo step
 - Tabs: Filters is now Looks (filters + effects), Magic is now Touch (all brush tools)

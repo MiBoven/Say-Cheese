@@ -2,7 +2,7 @@
  * Network first for everything of this site (so updates arrive right away),
  * the cache is only used when offline.
  */
-const CACHE = 'cheese-v0.12.0';
+const CACHE = 'cheese-v0.12.1';
 const SHARE_CACHE = 'cheese-share';
 const SHELL = [
   '/',

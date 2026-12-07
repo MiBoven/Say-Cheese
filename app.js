@@ -3,7 +3,7 @@
  */
 'use strict';
 
-const APP_VERSION = '0.12.0';
+const APP_VERSION = '0.12.1';
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const clone = (o) => JSON.parse(JSON.stringify(o));
@@ -2641,7 +2641,8 @@ function syncAdjust() {
   updateChipDots();
 }
 $('adjLabel').addEventListener('click', () => adjRuler.reset());
-$('resetAdjBtn').addEventListener('click', () => editOnce((ed) => { ed.auto = null; compose(ed, {}); }));
+// Reset all sliders to 0: also drop the auto profile and the look's slider part (otherwise e.g. a look's Saturation stays)
+$('resetAdjBtn').addEventListener('click', () => editOnce((ed) => { ed.auto = null; ed.filter = { id: 'none', strength: 100, inAdj: true }; compose(ed, {}); }));
 
 /* =========================================================
  * Auto profiles — analyse each photo, then set the sliders
