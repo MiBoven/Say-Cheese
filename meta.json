@@ -4,6 +4,6 @@
   "tagline": "For someone you like to please",
   "description": "Fotoeditor mit Licht-/Farbanpassungen, Filtern, Zuschnitt/Begradigung und Magic Eraser – inkl. Stapelbearbeitung für mehrere Fotos.",
   "icon": "/icons/logo-512.png",
-  "version": "0.17.0",
+  "version": "0.17.1",
   "tags": ["foto", "editor", "filter"]
 }

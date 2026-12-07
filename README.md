@@ -78,7 +78,7 @@ All other profiles use the same analysis and only add their own character:
 
 | Profile | Character |
 |---|---|
-| Auto | Smart Auto as described above, a little warmer and more colourful, warm light is only partly corrected |
+| Auto | Smart Auto as described above, a little warmer (+10) and more colourful; a slight warm cast is kept, only a clear one (lamp light) is partly corrected |
 | Sunny | keeps highlights, a touch of warmth, crisp |
 | Cloudy | warmer, more contrast and colour |
 | Indoor | stronger white balance, lifts shadows |

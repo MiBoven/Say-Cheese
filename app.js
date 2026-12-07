@@ -3,7 +3,7 @@
  */
 'use strict';
 
-const APP_VERSION = '0.17.0';
+const APP_VERSION = '0.17.1';
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const clone = (o) => JSON.parse(JSON.stringify(o));
@@ -2934,9 +2934,10 @@ $('resetAdjBtn').addEventListener('click', () => editOnce((ed) => { ed.auto = nu
 // sh/hl: shadow lift / highlight recovery factor · con/vib/sat: extra contrast / vibrance / saturation
 // sharp/vig: base sharpening / vignette · mood: 'force' = always keep and boost warm golden light, 'off' = never
 // skin: skin brightness target · bright: keep bright scenes bright (snow, paper)
-// cool: how much of a warm cast is removed (most people like photos a bit warm)
+// cool: how much of a warm cast is removed (most people like photos a bit warm); a slight one is always kept:
+// outdoors in the shade the near-neutral areas are often sand, wood or tarps, which are beige for real
 const AUTO_PROFILES = [
-  { id: 'auto', name: 'Auto', warm: 7, vib: 4, sat: 3, cool: 0.6 },
+  { id: 'auto', name: 'Auto', warm: 10, vib: 4, sat: 3, cool: 0.6 },
   { id: 'sunny', name: 'Sunny', hl: 1.1, con: 4, vib: 5 },
   { id: 'cloudy', name: 'Cloudy', warm: 8, con: 6, vib: 8 },
   { id: 'indoor', name: 'Indoor', sh: 1.2, sharp: 6 },
@@ -3052,7 +3053,7 @@ function computeAuto(pr, st, info) {
     let ti = clamp(((c.g - A) / (0.04 * A + 0.12 * c.g)) * 100, -25, 25) * 0.4 * k;
     if (st.green > 0.2) ti *= 0.5; // lots of grass/trees: green is real, not a cast
     if (st.blueSky > 0.15) { t = Math.min(t, 0); ti = 0; } // a blue sky is meant to be blue, don't warm it away
-    if (t < 0) t *= P.cool;
+    if (t < 0) t = Math.min(0, t + 12) * P.cool;
     if (Math.abs(t) > 3) a.temperature = t;
     if (Math.abs(ti) > 5) a.tint = ti;
   }
@@ -3103,7 +3104,10 @@ function computeAuto(pr, st, info) {
   if (st.blueSky > 0.1) a.vibrance += 6;
   a.vibrance += P.vib + 14 * mood;
   a.saturation = P.sat + 8 * mood;
-  if (st.skin > 0.05) { a.vibrance = Math.min(a.vibrance, 4); if (a.temperature > 0 && mood < 0.5) a.temperature *= 0.5; } // no red faces
+  if (st.skin > 0.05) { // no red faces: limit extra warmth and colour, the profile's own part stays
+    a.vibrance = Math.min(a.vibrance, Math.max(4, P.vib + 4));
+    if (mood < 0.5) a.temperature = Math.min(a.temperature, P.warm + Math.max(0, (a.temperature - P.warm) * 0.5));
+  }
   // 6. sharpening depends on noise (ISO)
   const iso = (info && info.iso) || 0;
   a.sharpness = iso >= 3200 ? 3 : iso >= 1600 ? Math.min(P.sharp, 5) : iso >= 800 ? Math.min(P.sharp, 6) : P.sharp;

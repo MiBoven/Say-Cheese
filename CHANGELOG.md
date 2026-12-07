@@ -1,5 +1,9 @@
 # Changelog
 
+### 0.17.1 — 2026-12-07 — Warmer Auto
+- Auto no longer cools photos taken outdoors in the shade: near-neutral areas there are often sand, wood or tarps that really are beige, so a slight warm cast is kept and only a clear one (e.g. lamp light) is partly corrected
+- Auto: base warmth Temperature +10 (was +7); with faces in the photo only the extra warmth from the white balance is limited, no longer the profile's own warmth, and Vibrance may go up to +8
+
 ### 0.17.0 — 2026-12-07 — Deflate64 ZIPs, faster export, bouncing lists
 - ZIPs that Windows Explorer packed with "Deflate64" (it does so in large ZIPs) load completely — before, those photos were skipped silently (e.g. 307 of 361)
 - Export is faster: several photos are processed at once, and a ZIP is built from the saved photos directly instead of copying them all into memory first; exports of over 4 GB are written as ZIP64
