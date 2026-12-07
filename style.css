@@ -370,7 +370,8 @@ button.icon.emoji { font-size: 17px; line-height: 1; }
 
 /* v0.6.0 — wide layout (fullscreen or wide window): photo left, tools right */
 body.wide { max-width: none; padding: 10px 14px 0; }
-body.wide footer { display: none; }
+body.wide footer { padding-bottom: 14px; }
+body.wide:has(#editorView:not([hidden])) footer { display: none; } /* only the start screen shows the footer */
 body.wide header { margin-bottom: 10px; }
 body.wide #editorView { display: grid; grid-template-columns: minmax(0, 1fr) minmax(340px, 30%); gap: 16px; height: calc(100vh - 78px); height: calc(100dvh - 78px); }
 body.wide #editorView[hidden] { display: none; }

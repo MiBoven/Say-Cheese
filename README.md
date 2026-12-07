@@ -119,7 +119,7 @@ All other profiles use the same analysis and only add their own character:
 
 ### Batch editing
 - **Select several photos**: long press a photo in the row (phone) or **Ctrl+click** it (desktop). That photo and the one you are editing get selected; then tap (or Ctrl+click) more photos to add or remove them
-  - Two small buttons appear next to the row: the **circle with the number** of selected photos selects all (a circle with a cross when all are selected: tap to keep only the photo you see), and **Cancel** (or Esc) ends selecting
+  - Two small buttons appear next to the row: the **circle with the number** of selected photos selects all (a circle with a cross when all are selected: tap to keep only the photo you see), and **Done** (or Esc) ends selecting
   - Everything you change in **Adjust** and **Looks** (sliders, Auto, Reset, white balance picker, .xmp profiles, looks and their strength, effects) goes to all selected photos at once, as one undo step; Auto still analyses each photo on its own
   - **Remove** removes all selected photos; Paste offers "Selected" as a target
   - Crop and Touch only change the photo you see
