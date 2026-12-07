@@ -458,3 +458,7 @@ canvas.scope { display: block; width: 100%; height: 150px; background: #0b0b0b; 
 .strip-wrap.selecting .thumb:not(.sel) img { opacity: .7; }
 .strip-wrap.selecting .thumb .tag { right: 23px; }
 #scopesBox.alt #scopeHint { color: #f5b301; }
+/* white balance loupe */
+.loupe { position: fixed; z-index: 60; width: 132px; height: 132px; border-radius: 50%; pointer-events: none; border: 3px solid #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.5), 0 6px 20px rgba(0,0,0,.5); background: #0b0b0b; }
+.loupe[hidden] { display: none; }
+.loupe.out { border-color: #ef4444; }

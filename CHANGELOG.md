@@ -1,5 +1,8 @@
 # Changelog
 
+### 0.16.0 — 2026-12-07 — Loupe for the white balance picker
+- White balance picker: touch and slide, a loupe above the finger shows the spot magnified with the measured square; let go to pick (on desktop the loupe follows the mouse, click to pick)
+
 ### 0.15.0 — 2026-12-07 — Scopes while comparing
 - While you hold the photo to compare, the scopes show the original or the VS photo (the hint turns yellow and says which)
 - White balance picker moved above the scopes, with a pipette icon

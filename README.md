@@ -58,7 +58,7 @@ All brush tools are in one tab, they share the **brush size** (4–150 px on scr
 ### Scopes & white balance (Adjust tab)
 Ideas taken from Lightroom/Camera Raw, Photoshop and DaVinci Resolve:
 - **Scopes** (foldable, remembered): **Histogram** (red/green/blue + brightness, corner triangles light up on clipping) — **drag in it** like in Lightroom: left third = Shadows, middle = Exposure, right third = Highlights; **Waveform** (brightness across the photo); **RGB Parade** (red, green, blue side by side — equal heights on neutral areas = no colour cast); **Vectorscope** (hue and saturation, with the skin-tone line and colour targets)
-- **White balance picker** (like Lightroom's eyedropper): tap something that should be white or grey — Temperature and Tint are set so that spot becomes neutral
+- **White balance picker** (like Lightroom's eyedropper): touch the photo and slide to something that should be white or grey — a **loupe** above your finger (beside the mouse pointer) shows the spot magnified with the measured square; let go to pick. Temperature and Tint are set so that spot becomes neutral. The loupe's border turns red outside the photo
 - **Clipping warning** (button on the photo): pure white areas (no detail left) red, pure black areas blue; areas where one colour channel is maxed out light red
 
 ### Auto profiles

@@ -3,7 +3,7 @@
  */
 'use strict';
 
-const APP_VERSION = '0.15.0';
+const APP_VERSION = '0.16.0';
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const clone = (o) => JSON.parse(JSON.stringify(o));
@@ -1873,7 +1873,7 @@ function startPinch() {
   gest = { mode: 'pinch', d0: Math.hypot(a.x - b.x, a.y - b.y) || 1, z0: zoom.z, m0: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, tx0: zoom.tx, ty0: zoom.ty, moved: true };
 }
 stage.addEventListener('pointerdown', (e) => {
-  if (wbPicking && cur() && !e.target.closest('button')) { e.preventDefault(); pickWhiteBalance(e); return; }
+  if (wbPicking && cur() && !e.target.closest('button')) { e.preventDefault(); stage.setPointerCapture(e.pointerId); wbDrag = e.pointerId; drawLoupe(e); return; }
   if (tab === 'crop' || e.target.closest('.crop-overlay') || !cur()) return;
   stage.setPointerCapture(e.pointerId);
   pts.set(e.pointerId, rel(e));
@@ -1897,6 +1897,7 @@ stage.addEventListener('pointerdown', (e) => {
   }
 });
 stage.addEventListener('pointermove', (e) => {
+  if (wbPicking) { if (wbDrag === e.pointerId || (wbDrag == null && e.pointerType === 'mouse')) drawLoupe(e); return; }
   if (tab === 'magic' && e.pointerType === 'mouse' && !gest) drawBrushRing(e);
   if (!pts.has(e.pointerId) || !gest) return;
   pts.set(e.pointerId, rel(e));
@@ -1942,8 +1943,9 @@ function pointerEnd(e) {
     if (zoom.z < ZMAX) zoomAt(Math.min(ZMAX, zoom.z * 2), p.x, p.y); // double-tap: zoom in (reset via the × button or zooming out)
   } else lastTap = { t: now, x: p.x, y: p.y };
 }
-stage.addEventListener('pointerup', pointerEnd);
-stage.addEventListener('pointercancel', pointerEnd);
+stage.addEventListener('pointerup', (e) => { if (wbDrag === e.pointerId) { wbDrag = null; hideLoupe(); pickWhiteBalance(e); return; } pointerEnd(e); });
+stage.addEventListener('pointercancel', (e) => { if (wbDrag === e.pointerId) { wbDrag = null; hideLoupe(); return; } pointerEnd(e); });
+stage.addEventListener('pointerleave', (e) => { if (wbDrag == null && e.pointerType === 'mouse') hideLoupe(); });
 stage.addEventListener('wheel', (e) => {
   if (tab === 'crop' || !cur()) return;
   e.preventDefault();
@@ -3773,22 +3775,57 @@ function drawClip() {
 }
 
 /* White balance picker: tap something that should be grey/white */
-let wbPicking = false;
+// Touch and slide: a loupe above the finger shows the spot magnified (the finger hides it otherwise); let go to pick.
+let wbPicking = false, wbDrag = null;
 $('wbBtn').addEventListener('click', () => {
   wbPicking = !wbPicking;
   $('wbBtn').classList.toggle('active', wbPicking);
   stage.classList.toggle('picking', wbPicking);
-  if (wbPicking) toast('Tap something in the photo that should be white or grey', 3000);
+  if (!wbPicking) { wbDrag = null; hideLoupe(); }
+  if (wbPicking) toast('Touch the photo and slide to something white or grey — the loupe shows it up close, let go to pick', 3500);
 });
+const loupe = document.createElement('canvas');
+loupe.className = 'loupe'; loupe.hidden = true;
+document.body.appendChild(loupe);
+const LOUPE = 132, LOUPE_ZOOM = 4; // size in CSS px · magnification compared to the screen
+function wbRadius(w) { return Math.max(2, Math.round(w / 300)); } // sample square (half size) in source pixels
+function drawLoupe(e) {
+  const it = cur(); if (!it || !view.width) return;
+  const dpr = window.devicePixelRatio || 1, S = Math.round(LOUPE * dpr);
+  if (loupe.width !== S) { loupe.width = S; loupe.height = S; }
+  const v = screenToView(e);
+  const ctx = loupe.getContext('2d');
+  const k = Math.min(16, v.f * LOUPE_ZOOM) * dpr; // loupe canvas px per pixel of the shown picture
+  const span = S / k;
+  ctx.fillStyle = '#0b0b0b'; ctx.fillRect(0, 0, S, S);
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(view, v.x - span / 2, v.y - span / 2, span, span, 0, 0, S, S);
+  // the square that is measured
+  const src = it.preview, sw = src ? src.width : view.width;
+  const half = (wbRadius(sw) + 0.5) * (view.width / sw) * k;
+  const m = S / 2, box = Math.max(6 * dpr, half * 2);
+  ctx.lineWidth = 2 * dpr; ctx.strokeStyle = 'rgba(0,0,0,.75)'; ctx.strokeRect(m - box / 2 - dpr, m - box / 2 - dpr, box + 2 * dpr, box + 2 * dpr);
+  ctx.lineWidth = 1.2 * dpr; ctx.strokeStyle = '#fff'; ctx.strokeRect(m - box / 2, m - box / 2, box, box);
+  const inside = v.x >= 0 && v.y >= 0 && v.x < view.width && v.y < view.height;
+  loupe.classList.toggle('out', !inside);
+  // above the finger (beside the mouse pointer); below when there is no room at the top
+  const gap = e.pointerType === 'mouse' ? 26 : 70;
+  let x = e.clientX - LOUPE / 2, y = e.clientY - LOUPE - gap;
+  if (y < 6) y = e.clientY + gap;
+  x = clamp(x, 6, window.innerWidth - LOUPE - 6);
+  loupe.style.left = x + 'px'; loupe.style.top = y + 'px';
+  loupe.hidden = false;
+}
+function hideLoupe() { loupe.hidden = true; }
 function pickWhiteBalance(e) {
   const it = cur(); if (!it || !it.preview) return;
-  wbPicking = false; $('wbBtn').classList.remove('active'); stage.classList.remove('picking');
+  wbPicking = false; $('wbBtn').classList.remove('active'); stage.classList.remove('picking'); hideLoupe();
   const c = geoSource(it, tab === 'crop', false).data;
   const v = screenToView(e);
   const sx = c.width / view.width, cx0 = Math.round(v.x * sx), cy0 = Math.round(v.y * sx);
   if (cx0 < 0 || cy0 < 0 || cx0 >= c.width || cy0 >= c.height) { toast('Tap inside the photo'); return; }
   let r = 0, g = 0, b = 0, n = 0;
-  const rad = Math.max(2, Math.round(c.width / 300));
+  const rad = wbRadius(c.width);
   for (let y = cy0 - rad; y <= cy0 + rad; y++) for (let x = cx0 - rad; x <= cx0 + rad; x++) {
     if (x < 0 || y < 0 || x >= c.width || y >= c.height) continue;
     const i = (y * c.width + x) * 4; r += c.data[i]; g += c.data[i + 1]; b += c.data[i + 2]; n++;
