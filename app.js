@@ -3,7 +3,7 @@
  */
 'use strict';
 
-const APP_VERSION = '0.18.0';
+const APP_VERSION = '0.19.0';
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const clone = (o) => JSON.parse(JSON.stringify(o));
@@ -17,7 +17,7 @@ const IS_DESKTOP = !!(window.matchMedia && matchMedia('(hover: hover) and (point
 const DEFAULT_SETTINGS = {
   undo: 30, undoTotal: 1000, preview: 1600, format: 'jpg', quality: 92,
   keepMeta: true, zip: true, sessions: 3, pinned: false, fastDrag: false, cropOrig: false,
-  stripMode: 'row', tile: 64, stripH: 220, brush: 24, rightW: 0,
+  stripMode: 'row', stripSort: '', tile: 64, stripH: 220, brush: 24, rightW: 0,
   scopeMode: 'hist', clipWarn: false, soft: 50, touchTool: 'magic', anim: 180,
   prepare: false, // render the export versions in the background (Prepare)
   gpu: IS_DESKTOP // light & colour on the graphics card when saving
@@ -1593,6 +1593,7 @@ let sessionId = null, sessionCreated = 0;
 let tab = 'adjust';
 let adjTool = 'exposure';
 let clipboard = null;
+let seqNext = 1; // load order of the photos (for "As loaded")
 try { clipboard = JSON.parse(localStorage.getItem('cheese-clipboard') || 'null'); } catch (e) { clipboard = null; }
 // Undo/redo per photo. An entry may touch several photos (paste to all, auto to all…);
 // undoing it from any of them takes it back everywhere.
@@ -1738,8 +1739,10 @@ async function addFilesNow(fileList, opts = {}) {
       preview: null,
       edits: Object.assign(defaultEdits(), clone((opts.edits && opts.edits[i]) || file._edits || {})),
       mark: (opts.marks && opts.marks[i]) || file._mark || null,
-      note: file._note || null
+      note: file._note || null,
+      seq: (opts.seqs && opts.seqs[i]) || seqNext
     };
+    seqNext = Math.max(seqNext, item.seq) + 1;
     if (bmp.close) bmp.close();
     if (settings.sessions > 0 && !opts.fromSession) {
       try { await DB.put('files', { uid: item.uid, blob: file, name: item.name }); } catch (e) { console.warn('Could not store file', e); }
@@ -1774,6 +1777,7 @@ async function addFilesNow(fileList, opts = {}) {
   if (failed) toast(`${failed} file(s) could not be opened${files.some((f) => /hei[cf]/i.test(f.type + f.name)) ? ' — HEIC is not supported by this browser' : ''}.`, 4000);
   else if (cancelled) toast(`Loading stopped — ${added} photo${added === 1 ? '' : 's'} kept.`);
   if (!added) { if (!items.length) showStart(); return; }
+  if (settings.stripSort) sortItems(true);
   updateStripMarks();
   await saveSessionNow();
 }
@@ -2146,6 +2150,7 @@ async function showAlt() {
   $('clipLayer').style.visibility = 'hidden';
   const badge = $('compareBadge');
   const other = compareUid && compareUid !== curUid ? byUid(compareUid) : null;
+  showAltAdj(other ? other.edits.adj : null, other ? (other.name || 'the compared photo') + ' (VS)' : 'the original');
   if (other) {
     await ensurePreview(other);
     if (!showingAlt) return;
@@ -2177,6 +2182,7 @@ function hideAlt() {
   if (!showingAlt) return;
   showingAlt = false;
   setAltScopes(null);
+  showAltAdj(undefined);
   $('compareBadge').hidden = true;
   if (lastRender) putView(lastRender);
   detail.style.visibility = '';
@@ -2752,9 +2758,31 @@ $('pasteBtn').addEventListener('click', () => {
   setSegment($('pasteScope'), 'scope', pasteScope);
   $('pasteScope').hidden = items.length < 2;
   $('pasteAutoRow').hidden = !clipboard.auto;
+  // default: only the Adjust values
+  $('pasteAdjOnly').checked = true;
+  ['pasteAdj', 'pasteFilter', 'pasteGeo'].forEach((id) => { $(id).checked = false; });
+  $('pasteAuto').checked = true;
+  syncPasteParts();
   openModal('pasteModal');
 });
+// "Adjust values only" or the parts below — one excludes the other
+function syncPasteParts() { $('pasteMore').classList.toggle('dim', $('pasteAdjOnly').checked); }
+$('pasteAdjOnly').addEventListener('change', () => {
+  if (!$('pasteAdjOnly').checked) { $('pasteAdj').checked = true; $('pasteFilter').checked = true; } // the earlier defaults
+  else ['pasteAdj', 'pasteFilter', 'pasteGeo'].forEach((id) => { $(id).checked = false; });
+  syncPasteParts();
+});
+['pasteAdj', 'pasteAuto', 'pasteFilter', 'pasteGeo'].forEach((id) => $(id).addEventListener('change', () => {
+  if ($(id).checked) { $('pasteAdjOnly').checked = false; syncPasteParts(); }
+}));
+// the slider values exactly as shown in Adjust; look, effects, crop and marks of the photo stay
+function pasteAdjValues(ed, adj) {
+  ed.auto = null; // the numbers are now the photo's own
+  if (!ed.filter.inAdj) ed.filter = Object.assign({}, ed.filter, { inAdj: true });
+  for (const t of TOOLS) ed.adj[t.k] = clamp(Math.round(adj[t.k] || 0), t.min, t.max);
+}
 $('pasteApply').addEventListener('click', () => {
+  const adjOnly = $('pasteAdjOnly').checked;
   const parts = { adj: $('pasteAdj').checked, filter: $('pasteFilter').checked, geo: $('pasteGeo').checked };
   const targets = pasteScope === 'sel' && selMode ? items.filter((i) => selected.has(i.uid)) : pasteScope === 'all' ? items : pasteScope === 'others' ? items.filter((i) => i.uid !== curUid) : [cur()];
   const changes = [];
@@ -2762,6 +2790,11 @@ $('pasteApply').addEventListener('click', () => {
     const before = clone(it.edits);
     const clip = Object.assign(defaultEdits(), clone(clipboard));
     const ed = it.edits;
+    if (adjOnly) {
+      pasteAdjValues(ed, clip.adj);
+      if (JSON.stringify(before) !== JSON.stringify(it.edits)) changes.push({ uid: it.uid, before, after: clone(it.edits) });
+      continue;
+    }
     // own values from the source (Light & color) or kept from this photo
     const u = parts.adj ? userAdj(clip) : userAdj(ed);
     if (parts.filter) {
@@ -2784,7 +2817,8 @@ $('pasteApply').addEventListener('click', () => {
   if (!changes.length) { toast('Nothing changed'); return; }
   pushHistory(changes, 'Paste');
   afterEditChange(changes.map((c) => byUid(c.uid)));
-  toast(changes.length === 1 ? 'Edits pasted' : `Edits pasted to ${changes.length} photos`);
+  const what = adjOnly ? 'Adjust values' : 'Edits';
+  toast(changes.length === 1 ? what + ' pasted' : `${what} pasted to ${changes.length} photos`);
 });
 
 /* =========================================================
@@ -2905,11 +2939,22 @@ function buildChips() {
     syncAdjust();
   });
 }
+// while holding to compare, Adjust shows the values of the original (all 0) or of the VS photo
+let altAdj = null;
+function showAltAdj(adj, label) {
+  if (adj === undefined) { if (!altAdj) return; altAdj = null; $('panel-adjust').classList.remove('alt-vals'); syncAdjust(); return; }
+  altAdj = adj || {};
+  $('panel-adjust').classList.add('alt-vals');
+  adjRuler.setValue(altAdj[adjTool] || 0);
+  $('adjValue').textContent = fmtSigned(adjRuler.value);
+  $('adjHintText').textContent = 'Values of ' + label;
+  updateChipDots();
+}
 function updateChipDots() {
   const it = cur();
   $('adjChips').querySelectorAll('.chip').forEach((b) => {
     b.classList.toggle('active', b.dataset.k === adjTool);
-    const v = it ? it.edits.adj[b.dataset.k] : 0;
+    const v = altAdj ? altAdj[b.dataset.k] || 0 : it ? it.edits.adj[b.dataset.k] : 0;
     let cv = b.querySelector('.cv');
     if (v && !cv) { cv = document.createElement('span'); cv.className = 'cv'; b.appendChild(cv); }
     if (v) cv.textContent = fmtSigned(v);
@@ -2917,6 +2962,7 @@ function updateChipDots() {
   });
 }
 function syncAdjust() {
+  if (altAdj) return; // comparing: hideAlt syncs again
   const it = cur();
   const t = TOOLS.find((x) => x.k === adjTool);
   adjRuler.setRange(t.min, t.max, 0);
@@ -4664,7 +4710,7 @@ async function saveSessionNow() {
     const thumb = await new Promise((res) => smallRender(items[0]).toBlob(res, 'image/jpeg', 0.7));
     await DB.put('sessions', {
       id: sessionId, created: sessionCreated, updated: Date.now(), current: curUid, thumb,
-      items: items.map((i) => ({ uid: i.uid, name: i.name, type: i.type, lastModified: i.lastModified, edits: i.edits, mark: i.mark || null }))
+      items: items.map((i) => ({ uid: i.uid, name: i.name, type: i.type, lastModified: i.lastModified, edits: i.edits, mark: i.mark || null, seq: i.seq }))
     });
     await pruneSessions();
   } catch (e) { console.warn('Session save failed', e); }
@@ -4730,16 +4776,16 @@ async function restoreSession(id) {
   await closeLoaded();
   const s = await DB.get('sessions', id);
   if (!s) { refreshSessions(); return; }
-  const files = [], uids = [], edits = [], marks = [];
+  const files = [], uids = [], edits = [], marks = [], seqs = [];
   for (const it of s.items) {
     const rec = await DB.get('files', it.uid).catch(() => null);
     if (!rec || !rec.blob) continue;
     files.push(new File([rec.blob], it.name || '', { type: it.type || rec.blob.type, lastModified: it.lastModified }));
-    uids.push(it.uid); edits.push(it.edits); marks.push(it.mark || null);
+    uids.push(it.uid); edits.push(it.edits); marks.push(it.mark || null); seqs.push(it.seq || 0);
   }
   if (!files.length) { toast('The photos of this session are no longer available.'); await DB.del('sessions', id); refreshSessions(); return; }
   sessionId = s.id; sessionCreated = s.created; histReset(); broadcastHere();
-  await addFiles(files, { keepSession: true, fromSession: true, uids, edits, marks, current: s.current });
+  await addFiles(files, { keepSession: true, fromSession: true, uids, edits, marks, seqs, current: s.current });
 }
 
 /* Which sessions are open in other tabs? */
@@ -4829,6 +4875,7 @@ document.addEventListener('keydown', (e) => {
   else if (mod && e.key.toLowerCase() === 'c') { $('copyBtn').click(); }
   else if (mod && e.key.toLowerCase() === 'v') { $('pasteBtn').click(); }
   else if (e.key === 'Escape' && selMode && !document.querySelector('.modal-bg:not([hidden])')) endSelect();
+  else if (!mod && !e.altKey && /^Arrow(Left|Right|Up|Down)$/.test(e.key) && !selMode && !document.querySelector('.modal-bg:not([hidden])') && !e.target.closest('.strip-sort')) { if (stepPhoto(e.key)) e.preventDefault(); }
   else if (e.key === ' ' && !e.repeat) { e.preventDefault(); if (tab === 'magic') spaceDown = true; else showAlt(); }
 });
 document.addEventListener('keyup', (e) => { if (e.key === ' ') { spaceDown = false; hideAlt(); } });
@@ -4988,6 +5035,51 @@ $('stripMode').addEventListener('click', (e) => {
   settings.stripMode = b.dataset.mode; saveSettings(); applyStrip();
   const t = cur() && cur().thumbEl; if (t) t.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 });
+/* Order of the photos: as loaded · date (capture date, else file date) · name — each up or down */
+const nameCmp = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }).compare;
+function photoTime(it) {
+  const d = Exif.parseDate(metaOf(it).date);
+  return d && !isNaN(d) ? d.getTime() : it.lastModified || 0;
+}
+function sortItems(keepView) {
+  const [key, dir] = (settings.stripSort || '').split('-');
+  const k = dir === 'desc' ? -1 : 1;
+  const cmp = key === 'date' ? (a, b) => k * (photoTime(a) - photoTime(b) || nameCmp(a.name, b.name))
+    : key === 'name' ? (a, b) => k * (nameCmp(a.name, b.name) || photoTime(a) - photoTime(b))
+    : (a, b) => a.seq - b.seq;
+  items.sort((a, b) => cmp(a, b) || a.seq - b.seq);
+  const strip = $('strip'), add = strip.querySelector('.thumb.add');
+  for (const it of items) if (it.thumbEl) strip.insertBefore(it.thumbEl, add);
+  updateStripMarks();
+  scheduleSave();
+  const t = cur() && cur().thumbEl;
+  if (t && !keepView) t.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+$('stripSort').value = settings.stripSort || '';
+$('stripSort').addEventListener('change', (e) => { settings.stripSort = e.target.value; saveSettings(); sortItems(); e.target.blur(); });
+// arrow keys: next / previous photo; in the grid also the photo above / below
+function stepPhoto(key) {
+  const c = cur(); if (!c || items.length < 2) return false;
+  const i = items.indexOf(c);
+  let next = null;
+  if (key === 'ArrowLeft') next = items[i - 1];
+  else if (key === 'ArrowRight') next = items[i + 1];
+  else if (settings.stripMode === 'grid' && c.thumbEl) {
+    const r = c.thumbEl.getBoundingClientRect(), cx = r.left + r.width / 2, down = key === 'ArrowDown';
+    let best = null, bestRow = Infinity, bestDx = Infinity;
+    for (const it of items) {
+      if (!it.thumbEl || it === c) continue;
+      const q = it.thumbEl.getBoundingClientRect();
+      const dy = down ? q.top - r.top : r.top - q.top;
+      if (dy < r.height / 2) continue; // not in a row below / above
+      const dx = Math.abs(q.left + q.width / 2 - cx);
+      if (dy < bestRow - 2 || (Math.abs(dy - bestRow) <= 2 && dx < bestDx)) { best = it; bestRow = dy; bestDx = dx; }
+    }
+    next = best;
+  } else return false;
+  if (next) selectItem(next.uid);
+  return true;
+}
 function setTile(px) { settings.tile = Math.round(clamp(px, 40, 180)); applyStrip(); clearTimeout(setTile.t); setTile.t = setTimeout(saveSettings, 300); }
 $('strip').addEventListener('wheel', (e) => {
   if (!e.ctrlKey) return;

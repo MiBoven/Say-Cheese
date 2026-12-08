@@ -117,6 +117,13 @@
         <button type="button" data-mode="row" class="active" title="One row, scroll sideways">Row</button>
         <button type="button" data-mode="grid" title="Tiles, scroll down">Grid</button>
       </div>
+      <select class="strip-sort" id="stripSort" title="Order of the photos (arrow keys go to the next photo)">
+        <option value="">As loaded</option>
+        <option value="date-asc">Date ↑ oldest first</option>
+        <option value="date-desc">Date ↓ newest first</option>
+        <option value="name-asc">Name A–Z</option>
+        <option value="name-desc">Name Z–A</option>
+      </select>
       <span class="cur-name" id="curName"></span>
       <span class="cur-pos" id="curPos"></span>
       <span class="strip-size-hint">Tile size: Ctrl + wheel / pinch</span>
@@ -310,16 +317,20 @@
   </div>
 </section>
 
-<footer>Say Cheese · <span class="ver">v0.18.0</span></footer>
+<footer>Say Cheese · <span class="ver">v0.19.0</span></footer>
 
 <!-- ============ Modals ============ -->
 <div class="modal-bg" id="pasteModal" hidden>
   <div class="modal">
     <h2>Paste edits</h2>
-    <label class="check"><input type="checkbox" id="pasteAdj" checked> Light &amp; color</label>
-    <label class="check" id="pasteAutoRow"><input type="checkbox" id="pasteAuto" checked> Auto profile (re-analysed for each photo)</label>
-    <label class="check"><input type="checkbox" id="pasteFilter" checked> Filter &amp; effects <small>(painted Blur/Mosaic areas stay)</small></label>
-    <label class="check"><input type="checkbox" id="pasteGeo"> Crop &amp; rotation</label>
+    <label class="check"><input type="checkbox" id="pasteAdjOnly" checked> Adjust values only <small>(exactly the numbers on the sliders, nothing else)</small></label>
+    <div class="paste-more" id="pasteMore">
+      <p class="modal-sub">Or in parts:</p>
+      <label class="check"><input type="checkbox" id="pasteAdj"> Light &amp; color</label>
+      <label class="check" id="pasteAutoRow"><input type="checkbox" id="pasteAuto" checked> Auto profile (re-analysed for each photo)</label>
+      <label class="check"><input type="checkbox" id="pasteFilter"> Filter &amp; effects <small>(painted Blur/Mosaic areas stay)</small></label>
+      <label class="check"><input type="checkbox" id="pasteGeo"> Crop &amp; rotation</label>
+    </div>
     <p class="modal-sub">Apply to</p>
     <div class="segment" id="pasteScope">
       <button type="button" class="seg-btn active" data-scope="one">This photo</button>
@@ -384,7 +395,7 @@
   <div class="modal about">
     <img src="/icons/logo-512.png" alt="" class="about-logo">
     <h2>Say Cheese</h2>
-    <p class="modal-sub">For someone you like to please · <span class="ver">v0.18.0</span></p>
+    <p class="modal-sub">For someone you like to please · <span class="ver">v0.19.0</span></p>
     <p>Edit photos right in your browser: light, color, filters, crop and straighten, copy edits to other photos and save them all at once.</p>
     <p>Press and hold the photo to see the original — or the photo you picked in the row below for comparing. Pinch, scroll or double-tap to zoom in.</p>
     <p class="small">Privacy: everything runs on your device. No photo is uploaded, no tracking. Your last sessions are stored only in this browser.</p>

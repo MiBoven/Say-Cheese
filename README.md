@@ -106,11 +106,13 @@ All other profiles use the same analysis and only add their own character:
 - The **file name** of the current photo and its position (e.g. `3 / 40`) are shown next to the Row/Grid switch
 - **Row / Grid** switch above the photo row: Row scrolls sideways, Grid shows tiles you scroll down — its height can be dragged with the handle below it
 - **Tile size**: Ctrl + mouse wheel on the row (desktop) or pinch with two fingers
+- **Sort** (menu next to Row/Grid): As loaded · Date ↑/↓ (date taken, else the file's date) · Name A–Z / Z–A (numbers count as numbers). Remembered; new photos are sorted in; saving and the ZIP follow this order
+- **Arrow keys** (desktop): ← / → previous / next photo; in the Grid also ↑ / ↓ to the photo above / below (not while selecting several)
 - The **mouse wheel scrolls sideways** in the photo row (Row view), the Auto chips, the adjustment chips, the filters and the aspect ratios
 - Scrolling lists **bounce a little at their ends**; the page does not scroll on when a list has reached its end
 - **Tap** a photo in the row to edit it
 - **Compare (VS)** in the photo menu marks a photo for comparing (yellow, "VS") — holding the main photo then shows that photo instead of the original; choose it again to unmark
-- **Press and hold the main photo** to see the original (or the VS photo) — the scopes then show it too
+- **Press and hold the main photo** to see the original (or the VS photo) — the scopes then show it too, and Adjust shows its values in yellow (all 0 for the original)
 - **Crop original** (button bottom-left on the photo): when on, the original is shown rotated, straightened and cropped like your edit, so you only compare the colours; when off, the full original is shown. The setting is remembered
 - **Blue dot** = photo has been edited
 - **Double-tap / double-click** a photo in the row (or the 🧀 button in the toolbar) opens the **photo menu**: Edit this photo, Compare (VS), the marks below, Remove photo:
@@ -124,7 +126,9 @@ All other profiles use the same analysis and only add their own character:
   - Everything you change in **Adjust** and **Looks** (sliders, Auto, Reset, white balance picker, .xmp profiles, looks and their strength, effects) goes to all selected photos at once, as one undo step; Auto still analyses each photo on its own
   - **Remove** removes all selected photos; Paste offers "Selected" as a target
   - Crop and Touch only change the photo you see
-- **Copy** the edits of a photo, then **Paste** them — choose what to paste (Light & color, Filter & effects, Crop & rotation — crop is off by default because every photo is different) and where (this photo, all others, all)
+- **Copy** the edits of a photo, then **Paste** them — choose what to paste and where (this photo, all others, all):
+  - **Adjust values only** (default): exactly the numbers on the Adjust sliders, nothing else — the target keeps its look, effects and crop; an Auto profile of the target is dropped (its values are replaced)
+  - or in parts: Light & color, Auto profile, Filter & effects, Crop & rotation
 - A paste to several photos is a single undo step
 
 ### Filter files (.cube / .xmp)

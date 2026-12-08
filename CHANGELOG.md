@@ -1,5 +1,10 @@
 # Changelog
 
+### 0.19.0 — 2026-12-08 — Sort the photo row, arrow keys, paste Adjust values
+- **Sort the photo row** (menu next to Row/Grid): As loaded, Date (date taken, else the file's date) oldest or newest first, Name A–Z or Z–A (numbers in names count as numbers: img2 before img10). The order is remembered, new photos are sorted in, and saving follows it
+- **Arrow keys** go to the previous / next photo; in the Grid also to the photo above / below (not while selecting several)
+- **Paste: "Adjust values only"** (now the default): pastes exactly the numbers on the Adjust sliders and nothing else — look, effects, crop and Auto profile of the target photo are not taken over. The earlier parts (Light & color, Auto profile, Filter & effects, Crop & rotation) are still there below
+- **While holding to compare**, Adjust shows the values of the original (all 0) or of the VS photo, in yellow
 ### 0.18.0 — 2026-12-08 — Faster saving: background preparation, graphics card
 - Saving makes each photo completely in a Web Worker (decode, crop, light & colour, encoding), several at once on all processor cores. Photos with Magic Eraser strokes or effects are still made on the main thread
 - **Use the graphics card when saving** (Settings; on by default on computers, off on phones): light & colour are computed on the graphics card (WebGL2) — about twice as fast on computers with few cores; values differ from the processor by at most 2 of 255 steps, invisible. If the graphics card fails, the processor takes over
