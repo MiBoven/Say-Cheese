@@ -271,6 +271,9 @@ input[type=text], input[type=number], select {
 }
 .set-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--border); }
 .set-row label { font-size: 14px; flex: 1; }
+.set-note { color: var(--text-secondary); font-size: 12px; margin: 2px 0 6px; line-height: 1.4; }
+.set-note.warn { color: #f5b301; }
+#prepareStatus { color: var(--text-secondary); }
 .set-row input[type=number], .set-row select { width: 150px; flex: 0 0 auto; }
 .about { text-align: center; }
 .about-logo { width: 84px; height: 84px; border-radius: 18px; }

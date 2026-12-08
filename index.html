@@ -301,6 +301,7 @@
     </div>
     <label class="check"><input type="checkbox" id="expXmp"> Include settings files (.xmp)</label>
     <label class="check"><input type="checkbox" id="expOrig"> Include originals (to restore / continue later)</label>
+    <label class="check" id="expPrepareRow"><input type="checkbox" id="expPrepare"> Prepare in the background <small id="prepareStatus"></small></label>
     <div class="preview-name" id="namePreview"></div>
     <button class="btn" id="exportBtn">Save</button>
     <button class="btn jpg75" id="jpg75Btn" title="Saves as JPG with 75 % quality — small files, still good to look at">JPG75 is Enough</button>
@@ -309,7 +310,7 @@
   </div>
 </section>
 
-<footer>Say Cheese · <span class="ver">v0.17.1</span></footer>
+<footer>Say Cheese · <span class="ver">v0.18.0</span></footer>
 
 <!-- ============ Modals ============ -->
 <div class="modal-bg" id="pasteModal" hidden>
@@ -368,6 +369,10 @@
     <div class="set-row"><label for="setMeta">Keep metadata (date, camera, GPS)</label><input type="checkbox" id="setMeta"></div>
     <div class="set-row"><label for="setZip">Several photos as one ZIP</label><input type="checkbox" id="setZip"></div>
     <div class="set-row"><label for="setFastDrag">Fast preview while dragging (less sharp)</label><input type="checkbox" id="setFastDrag"></div>
+    <div class="set-row"><label for="setPrepare">Prepare export in the background (saving is then almost instant)</label><input type="checkbox" id="setPrepare"></div>
+    <p class="set-note" id="prepareNote">While you work, photos you leave alone for a moment are already made in the current export format and quality. This uses the processor in the background and keeps the finished files in memory (about 1–2 GB for 300 photos).</p>
+    <div class="set-row"><label for="setGpu">Use the graphics card when saving (faster)</label><input type="checkbox" id="setGpu"></div>
+    <p class="set-note" id="gpuNote">Light and colour are computed on the graphics card. Much faster on computers; on phones it gains little and can fail with large photos (then the processor takes over). Values can differ from the preview by one step in rare cases.</p>
     <div class="set-row"><label for="setSessions">Sessions to keep</label><input type="number" id="setSessions" min="0" max="10"></div>
     <div class="set-row"><label for="setAnim">Folding speed (ms, 0 = instant)</label><input type="number" id="setAnim" min="0" max="1000" step="10"></div>
     <p class="modal-sub">Metadata can only be written into JPG files.</p>
@@ -379,7 +384,7 @@
   <div class="modal about">
     <img src="/icons/logo-512.png" alt="" class="about-logo">
     <h2>Say Cheese</h2>
-    <p class="modal-sub">For someone you like to please · <span class="ver">v0.17.1</span></p>
+    <p class="modal-sub">For someone you like to please · <span class="ver">v0.18.0</span></p>
     <p>Edit photos right in your browser: light, color, filters, crop and straighten, copy edits to other photos and save them all at once.</p>
     <p>Press and hold the photo to see the original — or the photo you picked in the row below for comparing. Pinch, scroll or double-tap to zoom in.</p>
     <p class="small">Privacy: everything runs on your device. No photo is uploaded, no tracking. Your last sessions are stored only in this browser.</p>

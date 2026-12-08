@@ -3,7 +3,7 @@
  */
 'use strict';
 
-const APP_VERSION = '0.17.1';
+const APP_VERSION = '0.18.0';
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const clone = (o) => JSON.parse(JSON.stringify(o));
@@ -12,11 +12,15 @@ const pad = (n, l = 2) => String(n).padStart(l, '0');
 /* =========================================================
  * Settings
  * ======================================================= */
+// a mouse / trackpad device (desktop); phones and tablets get lighter defaults
+const IS_DESKTOP = !!(window.matchMedia && matchMedia('(hover: hover) and (pointer: fine)').matches);
 const DEFAULT_SETTINGS = {
   undo: 30, undoTotal: 1000, preview: 1600, format: 'jpg', quality: 92,
   keepMeta: true, zip: true, sessions: 3, pinned: false, fastDrag: false, cropOrig: false,
   stripMode: 'row', tile: 64, stripH: 220, brush: 24, rightW: 0,
-  scopeMode: 'hist', clipWarn: false, soft: 50, touchTool: 'magic', anim: 180
+  scopeMode: 'hist', clipWarn: false, soft: 50, touchTool: 'magic', anim: 180,
+  prepare: false, // render the export versions in the background (Prepare)
+  gpu: IS_DESKTOP // light & colour on the graphics card when saving
 };
 let settings = Object.assign({}, DEFAULT_SETTINGS);
 try { Object.assign(settings, JSON.parse(localStorage.getItem('cheese-settings') || '{}')); } catch (e) { /* ignore */ }
@@ -4196,7 +4200,7 @@ function exportList() {
   return cur() ? [cur()] : [];
 }
 segment($('scopeToggle'), 'scope', (s) => { exportScope = s; updateNamePreview(); });
-segment($('formatToggle'), 'format', (f) => { exportFormat = f; syncExportUI(); updateNamePreview(); });
+segment($('formatToggle'), 'format', (f) => { exportFormat = f; syncExportUI(); updateNamePreview(); Prepare.status(); });
 const qualityRuler = new Ruler($('qualityRuler'), {
   min: 10, max: 100, def: settings.quality,
   onChange: (v) => { $('qualityValue').textContent = v + '%'; }
@@ -4247,6 +4251,236 @@ function updateNamePreview() {
   $('namePreview').textContent = txt;
 }
 
+// processPixels on the graphics card (WebGL2), same formulas: pass 1 light & colour into an 8-bit
+// texture (like the Uint8 array on the CPU), pass 2 sharpening and flipping into the canvas.
+// src: a 2D (Offscreen)canvas with the photo; returns the WebGL OffscreenCanvas, or throws.
+function gpuProcess(src, p) {
+  const w = src.width, h = src.height;
+  let G = gpuProcess.g;
+  if (!G) {
+    const cv = new OffscreenCanvas(1, 1);
+    const gl = cv.getContext('webgl2', { alpha: true, premultipliedAlpha: false, preserveDrawingBuffer: true, antialias: false, depth: false });
+    if (!gl) throw new Error('No WebGL2');
+    const VS = '#version 300 es\nin vec2 a; void main() { gl_Position = vec4(a, 0.0, 1.0); }';
+    const HEAD = '#version 300 es\nprecision highp float; precision highp int; precision highp sampler3D;\nout vec4 o;\n';
+    const FS1 = HEAD + `
+uniform sampler2D img; uniform sampler2D tone; uniform sampler3D clut;
+uniform vec3 M, shC, hiC; uniform float satF, vib, mono, sepia, vig, lutMix; uniform int useSh, useHi, ln; uniform vec2 c;
+float toneAt(float L) {
+  if (L >= 1.0) return texelFetch(tone, ivec2(1023, 0), 0).r;
+  if (L <= 0.0) return texelFetch(tone, ivec2(0, 0), 0).r;
+  float fi = L * 1023.0; int li = int(fi);
+  float a = texelFetch(tone, ivec2(li, 0), 0).r, b = texelFetch(tone, ivec2(li + 1, 0), 0).r;
+  return a + (b - a) * (fi - float(li));
+}
+vec3 T(ivec3 q) { return texelFetch(clut, q, 0).rgb; }
+void main() {
+  ivec2 q = ivec2(gl_FragCoord.xy);
+  vec4 s = texelFetch(img, q, 0);
+  vec3 col = s.rgb * M;
+  float L = dot(col, vec3(0.2126, 0.7152, 0.0722));
+  float NL = toneAt(L);
+  if (L > 0.002) col *= NL / L; else col = vec3(NL);
+  float sc = min(max(col.r, max(col.g, col.b)) - min(col.r, min(col.g, col.b)), 1.0);
+  col = NL + (col - NL) * (satF * (1.0 + vib * (1.0 - sc)));
+  if (mono != 0.0) col += (NL - col) * mono;
+  if (sepia != 0.0) col += (vec3(NL + 0.07, NL * 0.87 + 0.03, NL * 0.62) - col) * sepia;
+  if (useSh == 1) col += shC * ((1.0 - NL) * (1.0 - NL));
+  if (useHi == 1) col += hiC * (NL * NL);
+  if (ln > 0 && lutMix != 0.0) {
+    vec3 f = clamp(col, 0.0, 1.0) * float(ln - 1);
+    ivec3 i = min(ivec3(f), ivec3(ln - 2));
+    vec3 d = f - vec3(i);
+    vec3 c00 = mix(T(i), T(i + ivec3(1, 0, 0)), d.r), c10 = mix(T(i + ivec3(0, 1, 0)), T(i + ivec3(1, 1, 0)), d.r);
+    vec3 c01 = mix(T(i + ivec3(0, 0, 1)), T(i + ivec3(1, 0, 1)), d.r), c11 = mix(T(i + ivec3(0, 1, 1)), T(i + ivec3(1, 1, 1)), d.r);
+    col += (mix(mix(c00, c10, d.g), mix(c01, c11, d.g), d.b) - col) * lutMix;
+  }
+  if (vig != 0.0) {
+    vec2 dd = (vec2(q) - c) / c;
+    float t = clamp((sqrt(dot(dd, dd)) * 0.7071 - 0.45) / 0.55, 0.0, 1.0), wv = t * t * (3.0 - 2.0 * t);
+    if (wv > 0.0) { if (vig > 0.0) col *= 1.0 - vig * 0.7 * wv; else col += (1.0 - col) * (-vig * 0.6 * wv); }
+  }
+  o = vec4(col, s.a);
+}`;
+    const FS2 = HEAD + `
+uniform sampler2D t; uniform float amt; uniform ivec2 size;
+void main() {
+  ivec2 q = ivec2(gl_FragCoord.xy); q.y = size.y - 1 - q.y;
+  vec4 v = texelFetch(t, q, 0);
+  if (amt > 0.0 && q.x > 0 && q.y > 0 && q.x < size.x - 1 && q.y < size.y - 1) {
+    vec3 n = texelFetch(t, q + ivec2(-1, 0), 0).rgb + texelFetch(t, q + ivec2(1, 0), 0).rgb + texelFetch(t, q + ivec2(0, -1), 0).rgb + texelFetch(t, q + ivec2(0, 1), 0).rgb;
+    v.rgb = v.rgb + amt * (v.rgb - n * 0.25);
+  }
+  o = v;
+}`;
+    const prog = (fs) => {
+      const pr = gl.createProgram();
+      for (const [type, s] of [[gl.VERTEX_SHADER, VS], [gl.FRAGMENT_SHADER, fs]]) {
+        const sh = gl.createShader(type); gl.shaderSource(sh, s); gl.compileShader(sh);
+        if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh));
+        gl.attachShader(pr, sh);
+      }
+      gl.bindAttribLocation(pr, 0, 'a'); gl.linkProgram(pr);
+      if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(pr));
+      return pr;
+    };
+    G = { cv, gl, p1: prog(FS1), p2: prog(FS2), fb: gl.createFramebuffer(), lutKey: null, lutTex: null };
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    gpuProcess.g = G;
+  }
+  const { cv, gl } = G;
+  if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+  if (gl.isContextLost()) { gpuProcess.g = null; throw new Error('WebGL context lost'); }
+  if (w > gl.getParameter(gl.MAX_TEXTURE_SIZE) || h > gl.getParameter(gl.MAX_TEXTURE_SIZE)) throw new Error('Photo too large for the graphics card');
+  const tex = (unit, target) => { const t = gl.createTexture(); gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(target, t);
+    for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(target, k, gl.NEAREST);
+    for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(target, k, gl.CLAMP_TO_EDGE);
+    return t; };
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+  gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  const tImg = tex(0, gl.TEXTURE_2D);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, src);
+  const tTone = tex(1, gl.TEXTURE_2D);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, 1024, 1, 0, gl.RED, gl.FLOAT, toneLUT(p));
+  gl.activeTexture(gl.TEXTURE2);
+  const cl = p.lut;
+  if (cl && G.lutKey !== cl.key) {
+    if (G.lutTex) gl.deleteTexture(G.lutTex);
+    G.lutTex = tex(2, gl.TEXTURE_3D); G.lutKey = cl.key;
+    gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGB32F, cl.size, cl.size, cl.size, 0, gl.RGB, gl.FLOAT, cl.data);
+  }
+  if (!G.lutTex) { G.lutTex = tex(2, gl.TEXTURE_3D); G.lutKey = null; gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGB32F, 1, 1, 1, 0, gl.RGB, gl.FLOAT, new Float32Array(3)); }
+  gl.bindTexture(gl.TEXTURE_3D, G.lutTex);
+  const tMid = tex(3, gl.TEXTURE_2D);
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, w, h);
+  // pass 1 → tMid
+  gl.bindFramebuffer(gl.FRAMEBUFFER, G.fb);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tMid, 0);
+  gl.viewport(0, 0, w, h);
+  gl.useProgram(G.p1);
+  const U = (pr, n) => gl.getUniformLocation(pr, n);
+  const t = p.temperature / 100, ti = p.tint / 100;
+  gl.uniform1i(U(G.p1, 'img'), 0); gl.uniform1i(U(G.p1, 'tone'), 1); gl.uniform1i(U(G.p1, 'clut'), 2);
+  gl.uniform3f(U(G.p1, 'M'), (1 + 0.2 * t) * (1 + 0.04 * ti), 1 - 0.12 * ti, (1 - 0.2 * t) * (1 + 0.04 * ti));
+  gl.uniform1f(U(G.p1, 'satF'), 1 + p.saturation / 100); gl.uniform1f(U(G.p1, 'vib'), p.vibrance / 100);
+  gl.uniform1f(U(G.p1, 'mono'), p.mono / 100); gl.uniform1f(U(G.p1, 'sepia'), p.sepia / 100);
+  const split = (s, k) => { if (!s || !s[1]) return null; const c = hueRGB(s[0]), a = s[1] / 100 * k; return [(c[0] - 0.5) * a, (c[1] - 0.5) * a, (c[2] - 0.5) * a]; };
+  const sh = split(p.splitSh, 0.3), hi = split(p.splitHi, 0.25);
+  gl.uniform1i(U(G.p1, 'useSh'), sh ? 1 : 0); gl.uniform3fv(U(G.p1, 'shC'), sh || [0, 0, 0]);
+  gl.uniform1i(U(G.p1, 'useHi'), hi ? 1 : 0); gl.uniform3fv(U(G.p1, 'hiC'), hi || [0, 0, 0]);
+  gl.uniform1i(U(G.p1, 'ln'), cl ? cl.size : 0); gl.uniform1f(U(G.p1, 'lutMix'), cl ? clamp(p.lutMix, 0, 1) : 0);
+  gl.uniform1f(U(G.p1, 'vig'), p.vignette / 100);
+  gl.uniform2f(U(G.p1, 'c'), (w - 1) / 2 || 1, (h - 1) / 2 || 1);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  // pass 2 → canvas
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.viewport(0, 0, w, h);
+  gl.useProgram(G.p2);
+  gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, tMid);
+  gl.uniform1i(U(G.p2, 't'), 3);
+  gl.uniform1f(U(G.p2, 'amt'), p.sharpness > 0 ? (p.sharpness / 100) * 1.6 : 0);
+  gl.uniform2i(U(G.p2, 'size'), w, h);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  for (const x of [tImg, tTone, tMid]) gl.deleteTexture(x);
+  const err = gl.getError();
+  if (err) throw new Error('WebGL error ' + err);
+  return cv;
+}
+
+// Whole photos in Web Workers (OffscreenCanvas): decode, geometry, colours and encoding of one photo
+// per worker, so several photos are made at once on all cores. Photos with Magic Eraser strokes or
+// effects (they need the main thread) and browsers without OffscreenCanvas use renderFull below.
+const RenderPool = {
+  workers: null, idle: [], waiting: [], next: 1, jobs: new Map(),
+  ok: typeof Worker !== 'undefined' && typeof OffscreenCanvas !== 'undefined' &&
+    typeof OffscreenCanvas.prototype.convertToBlob === 'function' && typeof createImageBitmap === 'function',
+  size() {
+    const cores = navigator.hardwareConcurrency || 2, mem = navigator.deviceMemory || 4; // ~200 MB per photo in work
+    return Math.max(1, Math.min(cores - 1, mem <= 2 ? 1 : mem <= 4 ? 3 : 8));
+  },
+  init() {
+    if (this.workers) return;
+    this.workers = [];
+    if (!this.ok) return;
+    try {
+      const src = [
+        'const document = { createElement: () => new OffscreenCanvas(1, 1) };',
+        'const clamp = ' + clamp.toString() + ';',
+        'const smooth = ' + smooth.toString() + ';',
+        hueRGB.toString(), "let lutCache = { key: '', lut: null };", toneLUT.toString(), processPixels.toString(),
+        geoDims.toString(), drawGeometry.toString(), gpuProcess.toString(),
+        'self.onmessage = async (e) => { const m = e.data;',
+        ' try {',
+        '  const T = [performance.now()];',
+        '  const bmp = await createImageBitmap(m.file, { imageOrientation: "from-image" }); T.push(performance.now());',
+        '  const g = drawGeometry(bmp, bmp.width, bmp.height, m.geo, { bg: m.bg });',
+        '  bmp.close(); T.push(performance.now());',
+        '  let out = null, gpuError = null;',
+        '  if (m.gpu) { try { out = gpuProcess(g, m.p); } catch (err) { gpuError = String(err && err.message || err); out = null; } }',
+        '  if (!out) {',
+        '   const ctx = g.getContext("2d"); const d = ctx.getImageData(0, 0, g.width, g.height);',
+        '   processPixels(d.data, d.data, g.width, g.height, m.p, 1);',
+        '   ctx.putImageData(d, 0, 0); out = g;',
+        '  }',
+        '  T.push(performance.now());',
+        '  const blob = await out.convertToBlob({ type: m.mime, quality: m.quality }); T.push(performance.now());',
+        '  const ms = T.slice(1).map((t, i) => Math.round(t - T[i]));', // decode, geometry, light & colour, encoding
+        '  self.postMessage({ id: m.id, blob, w: g.width, h: g.height, gpu: out !== g, gpuError, ms });',
+        '  if (out !== g) out.width = out.height = 1;',
+        ' } catch (err) { self.postMessage({ id: m.id, error: String(err && err.message || err) }); }',
+        '};'
+      ].join('\n');
+      const url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
+      for (let i = 0, n = this.size(); i < n; i++) {
+        const w = new Worker(url);
+        w.onmessage = (e) => { const j = this.jobs.get(e.data.id); if (j) { this.jobs.delete(e.data.id); j(e.data); } this.release(w); };
+        this.workers.push(w); this.idle.push(w);
+      }
+    } catch (e) { this.workers = []; this.idle = []; }
+  },
+  release(w) { const next = this.waiting.shift(); if (next) next(w); else this.idle.push(w); },
+  acquire() { const w = this.idle.pop(); return w ? Promise.resolve(w) : new Promise((res) => this.waiting.push(res)); },
+  usable(item) { this.init(); return this.workers.length > 0 && !(item.edits.heal || []).length && !fxActive(item.edits); },
+  async render(item, fmt, quality) {
+    this.init();
+    if (!this.workers.length) throw new Error('No render workers');
+    const w = await this.acquire();
+    const id = this.next++;
+    const r = await new Promise((res) => {
+      this.jobs.set(id, res);
+      w.postMessage({ id, file: item.file, geo: item.edits.geo, p: effectiveParams(item.edits), bg: fmt === 'jpg' ? '#ffffff' : null, mime: MIME[fmt], quality: quality / 100, gpu: !!settings.gpu });
+    });
+    if (r.error) throw new Error(r.error);
+    return r;
+  }
+};
+// one photo, finished (worker when possible, otherwise the main thread), with metadata for JPGs
+async function exportPhoto(item, fmt, quality) {
+  if (RenderPool.usable(item)) {
+    try {
+      const r = await RenderPool.render(item, fmt, quality);
+      return await withMeta(item, r.blob, fmt, r.w, r.h);
+    } catch (e) { console.warn('Worker export failed, using the main thread', item.name, e); }
+  }
+  // on the main thread at most two photos at once (memory)
+  while (exportPhoto.busy >= 2) await new Promise((r) => exportPhoto.wait.push(r));
+  exportPhoto.busy++;
+  try { return await renderFull(item, fmt, quality); }
+  finally { exportPhoto.busy--; const r = exportPhoto.wait.shift(); if (r) r(); }
+}
+exportPhoto.busy = 0; exportPhoto.wait = [];
+async function withMeta(item, blob, fmt, w, h) {
+  if (fmt === 'jpg' && settings.keepMeta) {
+    const ov = item.edits.meta || {};
+    let seg = null;
+    if (Object.keys(ov).length) seg = Exif.build(item.seg, ov, w, h);
+    if (!seg && item.seg) seg = Exif.patch(item.seg, w, h);
+    if (seg) blob = await Exif.insert(blob, seg);
+  }
+  return blob;
+}
 async function renderFull(item, fmt, quality) {
   const bmp = await decode(item.file);
   const src = (item.edits.heal || []).length ? await healedFull(bmp, item.edits.heal) : bmp;
@@ -4260,14 +4494,7 @@ async function renderFull(item, fmt, quality) {
   ctx.putImageData(d, 0, 0);
   let blob = await new Promise((res) => g.toBlob(res, MIME[fmt], quality / 100));
   if (!blob) throw new Error('Encoding failed');
-  if (fmt === 'jpg' && settings.keepMeta) {
-    const ov = item.edits.meta || {};
-    let seg = null;
-    if (Object.keys(ov).length) seg = Exif.build(item.seg, ov, g.width, g.height);
-    if (!seg && item.seg) seg = Exif.patch(item.seg, g.width, g.height);
-    if (seg) blob = await Exif.insert(blob, seg);
-  }
-  if (fmt === 'webp' && blob.type !== 'image/webp') toast('This browser cannot write WebP — saved as PNG instead.');
+  blob = await withMeta(item, blob, fmt, g.width, g.height);
   g.width = g.height = 1;
   return blob;
 }
@@ -4294,7 +4521,8 @@ async function doExport(fmt, quality, btn) {
     // being encoded the next one is already processed. Fewer at once on devices with little memory.
     const out = new Array(list.length);
     const mem = navigator.deviceMemory || 4, cores = navigator.hardwareConcurrency || 2;
-    const lanes = Math.min(list.length, mem <= 2 || cores <= 2 ? 1 : mem <= 4 || cores <= 4 ? 2 : 3);
+    RenderPool.init();
+    const lanes = Math.min(list.length, Math.max(RenderPool.workers.length, mem <= 2 || cores <= 2 ? 1 : 2));
     let next = 0, done = 0, stop = false;
     btn.textContent = list.length > 1 ? `Saving 1 of ${list.length}…` : 'Saving…';
     await new Promise((r) => setTimeout(r, 0));
@@ -4302,13 +4530,14 @@ async function doExport(fmt, quality, btn) {
       while (next < list.length && !stop) {
         const i = next++;
         let blob;
-        try { blob = await renderFull(list[i], fmt, quality); } catch (e) { stop = true; throw e; }
+        try { blob = Prepare.get(list[i], fmt, quality) || await exportPhoto(list[i], fmt, quality); } catch (e) { stop = true; throw e; }
         const d = Exif.parseDate(metaOf(list[i]).date) || new Date(list[i].lastModified);
         out[i] = { name: names[i], blob, date: d };
         done++;
         if (list.length > 1) btn.textContent = `Saving ${Math.min(done + 1, list.length)} of ${list.length}…`;
       }
     }));
+    if (fmt === 'webp' && out.some((o) => o.blob.type !== 'image/webp')) toast('This browser cannot write WebP — saved as PNG instead.');
     const withXmp = $('expXmp').checked, withOrig = $('expOrig').checked;
     if ((out.length > 1 && settings.zip) || withXmp || withOrig) {
       const files = [];
@@ -4353,6 +4582,69 @@ async function doExport(fmt, quality, btn) {
   }
 }
 ['expXmp', 'expOrig'].forEach((id) => $(id).addEventListener('change', updateNamePreview));
+
+/* Prepare: while you work, photos you leave alone for a moment are already exported (current format and
+   quality) in the background workers, so saving only has to pack them. Off by default; the export area
+   has a switch on desktops, phones only in Settings (with a note on processor and memory use). */
+const Prepare = {
+  timer: null, running: 0, lastAct: 0, ticks: 0,
+  // everything the finished file depends on
+  key(it, fmt, q) {
+    const e = it.edits;
+    return JSON.stringify([e.adj, e.filter, e.geo, e.meta, fmt, fmt === 'png' ? 0 : q, fmt === 'jpg' && settings.keepMeta]);
+  },
+  target() { return [exportFormat, qualityRuler.value]; },
+  get(it, fmt, q) { return it.pre && it.pre.key === this.key(it, fmt, q) ? it.pre.blob : null; },
+  tried(it, fmt, q) { return !!(it.pre && it.pre.key === this.key(it, fmt, q)); }, // done (or failed: made when saving)
+  sync() {
+    $('expPrepare').checked = !!settings.prepare;
+    $('expPrepareRow').hidden = !IS_DESKTOP;
+    $('prepareNote').classList.toggle('warn', !IS_DESKTOP);
+    $('gpuNote').classList.toggle('warn', !IS_DESKTOP);
+    if (settings.prepare && !this.timer) this.timer = setInterval(() => this.tick(), 700);
+    if (!settings.prepare) {
+      clearInterval(this.timer); this.timer = null;
+      items.forEach((it) => { it.pre = null; });
+    }
+    this.status();
+  },
+  status() {
+    const el = $('prepareStatus');
+    if (!settings.prepare || !items.length) { el.textContent = ''; return; }
+    const [fmt, q] = this.target();
+    const can = items.filter((it) => RenderPool.usable(it));
+    const n = can.filter((it) => this.get(it, fmt, q)).length;
+    el.textContent = `— ${n} of ${can.length} ready` + (can.length < items.length ? ` (${items.length - can.length} with Magic Eraser or effects are made when saving)` : '');
+  },
+  tick() {
+    if (settings.prepare && ++this.ticks % 2 === 0) this.status();
+    if (!settings.prepare || exporting || pending || job || document.hidden || Date.now() - this.lastAct < 1500) return;
+    RenderPool.init();
+    const lanes = Math.max(1, Math.floor(RenderPool.workers.length / 2)); // leave the rest of the processor to you
+    const [fmt, q] = this.target();
+    const cu = cur();
+    const order = cu ? [cu, ...items.filter((x) => x !== cu)] : items;
+    for (const it of order) {
+      if (this.running >= lanes) break;
+      if (it.preBusy || !RenderPool.usable(it) || this.tried(it, fmt, q)) continue;
+      this.run(it, fmt, q);
+    }
+  },
+  async run(it, fmt, q) {
+    const key = this.key(it, fmt, q);
+    it.preBusy = true; this.running++;
+    try {
+      const r = await RenderPool.render(it, fmt, q);
+      const blob = await withMeta(it, r.blob, fmt, r.w, r.h);
+      if (settings.prepare && items.includes(it) && this.key(it, fmt, q) === key) it.pre = { key, blob };
+    } catch (e) { console.warn('Prepare failed', it.name, e); it.pre = { key, blob: null }; }
+    finally { it.preBusy = false; this.running--; this.status(); }
+  }
+};
+['pointerdown', 'pointermove', 'keydown', 'wheel'].forEach((ev) => document.addEventListener(ev, (e) => {
+  if (ev !== 'pointermove' || e.buttons) Prepare.lastAct = Date.now();
+}, { capture: true, passive: true }));
+$('expPrepare').addEventListener('change', () => { settings.prepare = $('expPrepare').checked; saveSettings(); Prepare.sync(); });
 $('exportBtn').addEventListener('click', () => doExport(exportFormat, qualityRuler.value, $('exportBtn')));
 $('jpg75Btn').addEventListener('click', () => doExport('jpg', 75, $('jpg75Btn')));
 
@@ -4492,6 +4784,8 @@ function openSettings() {
   $('setSessions').value = settings.sessions;
   $('setAnim').value = settings.anim;
   $('setFastDrag').checked = !!settings.fastDrag;
+  $('setPrepare').checked = !!settings.prepare;
+  $('setGpu').checked = !!settings.gpu;
   openModal('settingsModal');
 }
 function applySettingsForm() {
@@ -4505,6 +4799,8 @@ function applySettingsForm() {
   settings.keepMeta = $('setMeta').checked;
   settings.zip = $('setZip').checked;
   settings.fastDrag = $('setFastDrag').checked;
+  settings.prepare = $('setPrepare').checked;
+  settings.gpu = $('setGpu').checked;
   settings.sessions = clamp(parseInt($('setSessions').value, 10), 0, 10);
   settings.anim = clamp(parseInt($('setAnim').value, 10) || 0, 0, 1000);
   if (isNaN(settings.sessions)) settings.sessions = 3;
@@ -4513,7 +4809,7 @@ function applySettingsForm() {
   while (hist.all.length > settings.undoTotal) forgetEntry(hist.all[0]);
   updateHistoryButtons();
   qualityRuler.setRange(10, 100, settings.quality);
-  syncExportUI(); updateNamePreview();
+  syncExportUI(); updateNamePreview(); Prepare.sync();
   if (prevPreview !== settings.preview) {
     items.forEach((i) => { i.preview = null; dropCaches(i); });
     previewLRU.length = 0;
@@ -4607,6 +4903,7 @@ setSegment($('formatToggle'), 'format', exportFormat);
 qualityRuler.setValue(settings.quality);
 $('qualityValue').textContent = settings.quality + '%';
 syncExportUI();
+Prepare.sync();
 applyPin();
 applyCropOrig();
 updateHistoryButtons();

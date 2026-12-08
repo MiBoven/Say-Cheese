@@ -1,5 +1,10 @@
 # Changelog
 
+### 0.18.0 — 2026-12-08 — Faster saving: background preparation, graphics card
+- Saving makes each photo completely in a Web Worker (decode, crop, light & colour, encoding), several at once on all processor cores. Photos with Magic Eraser strokes or effects are still made on the main thread
+- **Use the graphics card when saving** (Settings; on by default on computers, off on phones): light & colour are computed on the graphics card (WebGL2) — about twice as fast on computers with few cores; values differ from the processor by at most 2 of 255 steps, invisible. If the graphics card fails, the processor takes over
+- **Prepare in the background** (off by default; switch in the export area on computers, in Settings everywhere — on phones with a note on processor and memory use): photos you leave alone for 1.5 s are already made in the current export format and quality; saving then only packs them (24 photos: 0.2 s instead of 5 s). The export area shows how many are ready; a changed photo is made again
+
 ### 0.17.1 — 2026-12-07 — Warmer Auto
 - Auto no longer cools photos taken outdoors in the shade: near-neutral areas there are often sand, wood or tarps that really are beige, so a slight warm cast is kept and only a clear one (e.g. lamp light) is partly corrected
 - Auto: base warmth Temperature +10 (was +7); with faces in the photo only the extra warmth from the white balance is limited, no longer the profile's own warmth, and Vibrance may go up to +8
