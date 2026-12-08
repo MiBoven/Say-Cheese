@@ -1,5 +1,9 @@
 # Changelog
 
+### 0.20.0 — 2026-12-08 — Colour in the Vectorscope, arrows instead of scrollbars
+- **Vectorscope you can drag**, like the Histogram: inside the inner circle the colours move with your finger — towards yellow / blue changes Temperature, towards magenta / green Tint; in the outer ring outwards gives more colour, inwards less (Vibrance or Saturation, switch below the scope; Shift takes the other one)
+- **Skin tones in the Vectorscope**: drawn peach, with a dot for their middle and a note at the bottom: "on the line" or how many degrees too red / magenta or too yellow / green
+- The side lists (Auto, Adjust chips, Looks, Effects, aspect ratios) have no scrollbar any more: a fast-forward arrow on each side jumps to the other end. An arrow is only shown while a chip on its side is at least half out of view — at the end of the list it goes away
 ### 0.19.0 — 2026-12-08 — Sort the photo row, arrow keys, paste Adjust values
 - **Sort the photo row** (menu next to Row/Grid): As loaded, Date (date taken, else the file's date) oldest or newest first, Name A–Z or Z–A (numbers in names count as numbers: img2 before img10). The order is remembered, new photos are sorted in, and saving follows it
 - **Arrow keys** go to the previous / next photo; in the Grid also to the photo above / below (not while selecting several)

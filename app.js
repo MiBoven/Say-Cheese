@@ -3,7 +3,7 @@
  */
 'use strict';
 
-const APP_VERSION = '0.19.0';
+const APP_VERSION = '0.20.0';
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const clone = (o) => JSON.parse(JSON.stringify(o));
@@ -18,7 +18,7 @@ const DEFAULT_SETTINGS = {
   undo: 30, undoTotal: 1000, preview: 1600, format: 'jpg', quality: 92,
   keepMeta: true, zip: true, sessions: 3, pinned: false, fastDrag: false, cropOrig: false,
   stripMode: 'row', stripSort: '', tile: 64, stripH: 220, brush: 24, rightW: 0,
-  scopeMode: 'hist', clipWarn: false, soft: 50, touchTool: 'magic', anim: 180,
+  scopeMode: 'hist', vecRing: 'vibrance', clipWarn: false, soft: 50, touchTool: 'magic', anim: 180,
   prepare: false, // render the export versions in the background (Prepare)
   gpu: IS_DESKTOP // light & colour on the graphics card when saving
 };
@@ -3790,7 +3790,7 @@ const SCOPE_INFO = {
   hist: 'Left = dark, right = bright. Drag in it: left part = Shadows, middle = Exposure, right part = Highlights. A lit corner triangle = clipping.',
   wave: 'Brightness across the photo from left to right — top = pure white, bottom = pure black.',
   parade: 'Red, green and blue side by side — on neutral (grey/white) things all three should be equally high.',
-  vector: 'Hue (direction) and saturation (distance from the centre). Skin tones lie near the line; far out = very colourful.'
+  vector: 'Hue (direction) and saturation (distance from the centre); skin tones (the peach dots, ● = their middle) belong on the line. Drag inside the inner circle to move the colours: towards yellow / blue = Temperature, towards magenta / green = Tint. Drag in the outer ring outwards for more colour, inwards for less (Shift: the other one of Vibrance / Saturation).'
 };
 try { if (localStorage.getItem('cheese-scopes-open') === '0') $('scopesBox').open = false; } catch (e) { /* ignore */ }
 $('scopesBox').addEventListener('toggle', () => {
@@ -3805,8 +3805,14 @@ function syncScopeMode() {
   $('scopeMode').querySelectorAll('button').forEach((b) => b.classList.toggle('active', b.dataset.mode === settings.scopeMode));
   $('scopeInfo').textContent = SCOPE_INFO[settings.scopeMode];
   scopeCanvas.style.height = settings.scopeMode === 'vector' ? '220px' : '150px';
-  scopeCanvas.style.cursor = settings.scopeMode === 'hist' ? 'ew-resize' : 'default';
+  scopeCanvas.style.cursor = settings.scopeMode === 'hist' ? 'ew-resize' : settings.scopeMode === 'vector' ? 'move' : 'default';
+  showBlock($('vecRing'), settings.scopeMode === 'vector');
+  $('vecRingMode').querySelectorAll('button').forEach((b) => b.classList.toggle('active', b.dataset.ring === settings.vecRing));
 }
+$('vecRingMode').addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  settings.vecRing = b.dataset.ring; saveSettings(); syncScopeMode();
+});
 // while holding to compare, the scopes show the original / VS photo
 const SCOPE_HINT = 'how light and colour are spread in the photo';
 function setAltScopes(img, label) {
@@ -3857,7 +3863,7 @@ function drawScopes() {
     const lo = (hr[0] + hg[0] + hb[0]) / (3 * n), hi = (hr[255] + hg[255] + hb[255]) / (3 * n);
     const tri = (x, dir, on, col) => { ctx.fillStyle = on ? col : 'rgba(255,255,255,0.18)'; ctx.beginPath(); ctx.moveTo(x, 4 * dpr); ctx.lineTo(x + dir * 12 * dpr, 4 * dpr); ctx.lineTo(x, 16 * dpr); ctx.closePath(); ctx.fill(); };
     tri(3 * dpr, 1, lo > 0.002, '#4f8cff'); tri(W - 3 * dpr, -1, hi > 0.002, '#ff4d4d');
-    if (histDrag) { ctx.fillStyle = '#fff'; ctx.font = `${12 * dpr}px sans-serif`; ctx.textAlign = 'center'; ctx.fillText(histDrag.label, W / 2, 16 * dpr); }
+    if (histDrag && histDrag.label) { ctx.fillStyle = '#fff'; ctx.font = `${12 * dpr}px sans-serif`; ctx.textAlign = 'center'; ctx.fillText(histDrag.label, W / 2, 16 * dpr); }
     return;
   }
   const img = ctx.createImageData(W, H), o = img.data;
@@ -3876,13 +3882,20 @@ function drawScopes() {
         add(fx + (2 * W) / 3, (1 - b / 255) * (H - 1), 0, 0, gain);
       }
     }
-  } else { // vectorscope
+  } else { // vectorscope; skin tones (the usual YCbCr skin box) drawn peach and averaged
     const R = Math.min(W, H) / 2 - 6 * dpr, cx = W / 2, cy = H / 2;
+    let sn = 0, scb = 0, scr = 0, n = 0;
     for (let y = 0; y < ih; y += step) for (let x = 0; x < iw; x += step) {
       const i = (y * iw + x) * 4, r = d[i], g = d[i + 1], b = d[i + 2];
       const cb = (-0.1687 * r - 0.3313 * g + 0.5 * b) / 255, cr = (0.5 * r - 0.4187 * g - 0.0813 * b) / 255;
-      add(cx + cb * 2 * R, cy - cr * 2 * R, Math.round(gain * r / 255) + 4, Math.round(gain * g / 255) + 4, Math.round(gain * b / 255) + 4);
+      const Y = 0.299 * r + 0.587 * g + 0.114 * b;
+      n++;
+      if (Y > 45 && Y < 240 && cb > -0.2 && cb < -0.004 && cr > 0.02 && cr < 0.18) {
+        sn++; scb += cb; scr += cr;
+        add(cx + cb * 2 * R, cy - cr * 2 * R, Math.round(gain * 1.0) + 4, Math.round(gain * 0.62) + 4, Math.round(gain * 0.42) + 4);
+      } else add(cx + cb * 2 * R, cy - cr * 2 * R, Math.round(gain * r / 255) + 4, Math.round(gain * g / 255) + 4, Math.round(gain * b / 255) + 4);
     }
+    vecSkin = sn / n > 0.01 ? { cb: scb / sn, cr: scr / sn, share: sn / n } : null;
   }
   ctx.putImageData(img, 0, 0);
   ctx.strokeStyle = 'rgba(255,255,255,0.15)'; ctx.lineWidth = dpr;
@@ -3901,29 +3914,76 @@ function drawScopes() {
       ctx.strokeRect(x - 5 * dpr, y - 5 * dpr, 10 * dpr, 10 * dpr);
       ctx.fillText(t, x + (x > cx ? 14 : -14) * dpr, y + 4 * dpr);
     });
+    // middle of the skin tones and how far it is off the line
+    if (vecSkin) {
+      const x = cx + vecSkin.cb * 2 * R, y = cy - vecSkin.cr * 2 * R;
+      ctx.lineWidth = 2 * dpr; ctx.strokeStyle = '#000'; ctx.beginPath(); ctx.arc(x, y, 5 * dpr, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = '#ffd2b0'; ctx.beginPath(); ctx.arc(x, y, 4 * dpr, 0, Math.PI * 2); ctx.fill();
+      ctx.lineWidth = dpr;
+      const off = (Math.atan2(vecSkin.cr, vecSkin.cb) * 180) / Math.PI - 123; // + = towards yellow, − = towards red / magenta
+      const txt = Math.abs(off) < 3 ? 'Skin: on the line' : `Skin: ${Math.round(Math.abs(off))}° too ${off > 0 ? 'yellow / green' : 'red / magenta'}`;
+      ctx.font = `${11 * dpr}px sans-serif`; ctx.textAlign = 'left'; ctx.fillStyle = '#ffd2b0';
+      ctx.fillText(txt, 6 * dpr, H - 7 * dpr);
+    }
   } else {
     [0.25, 0.5, 0.75].forEach((f) => { ctx.beginPath(); ctx.moveTo(0, f * H); ctx.lineTo(W, f * H); ctx.stroke(); });
     if (mode === 'parade') [W / 3, (2 * W) / 3].forEach((x) => { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); });
   }
+  if (histDrag && histDrag.label) { ctx.fillStyle = '#fff'; ctx.font = `${12 * dpr}px sans-serif`; ctx.textAlign = 'center'; ctx.fillText(histDrag.label, W / 2, 16 * dpr); }
 }
-// Lightroom-style: drag in the histogram to change Shadows / Exposure / Highlights
-let histDrag = null;
+// Lightroom-style: drag in the histogram to change Shadows / Exposure / Highlights.
+// Vectorscope: drag inside the inner circle = Temperature / Tint (the colours move along), outer ring = Vibrance / Saturation.
+let histDrag = null, vecSkin = null;
+// how +Temperature and +Tint move a grey in the vectorscope (screen directions, from processPixels' channel factors)
+const VEC_WARM = (() => { const x = -0.06687, y = -0.05813, l = Math.hypot(x, y); return [x / l, y / l]; })();
+const VEC_MAGENTA = (() => { const x = 0.0265, y = -0.0335, l = Math.hypot(x, y); return [x / l, y / l]; })();
+function vecGeom() {
+  const rc = scopeCanvas.getBoundingClientRect();
+  return { rc, cx: rc.left + rc.width / 2, cy: rc.top + rc.height / 2, R: Math.min(rc.width, rc.height) / 2 - 6 };
+}
 scopeCanvas.addEventListener('pointerdown', (e) => {
-  if (settings.scopeMode !== 'hist' || !cur()) return;
-  const rc = scopeCanvas.getBoundingClientRect(), f = (e.clientX - rc.left) / rc.width;
-  const key = f < 1 / 3 ? 'shadows' : f < 2 / 3 ? 'exposure' : 'highlights';
+  if (!cur() || (settings.scopeMode !== 'hist' && settings.scopeMode !== 'vector')) return;
+  const adj = cur().edits.adj;
+  if (settings.scopeMode === 'hist') {
+    const rc = scopeCanvas.getBoundingClientRect(), f = (e.clientX - rc.left) / rc.width;
+    const key = f < 1 / 3 ? 'shadows' : f < 2 / 3 ? 'exposure' : 'highlights';
+    histDrag = { mode: 'hist', keys: [key], x0: e.clientX, v0: { [key]: adj[key] }, label: '' };
+  } else {
+    const g = vecGeom(), dx = e.clientX - g.cx, dy = e.clientY - g.cy, r = Math.hypot(dx, dy);
+    if (r < g.R / 2) histDrag = { mode: 'move', keys: ['temperature', 'tint'], x0: e.clientX, y0: e.clientY, R: g.R, v0: { temperature: adj.temperature, tint: adj.tint }, label: '' };
+    else {
+      const key = (settings.vecRing === 'saturation') !== e.shiftKey ? 'saturation' : 'vibrance';
+      histDrag = { mode: 'ring', keys: [key], x0: e.clientX, y0: e.clientY, R: g.R, dir: [dx / (r || 1), dy / (r || 1)], v0: { [key]: adj[key] }, label: '' };
+    }
+  }
   scopeCanvas.setPointerCapture(e.pointerId);
   beginEdit();
-  histDrag = { key, x0: e.clientX, v0: cur().edits.adj[key], label: '' };
 });
 scopeCanvas.addEventListener('pointermove', (e) => {
-  if (!histDrag) return;
-  const t = TOOLS.find((x) => x.k === histDrag.key);
-  const rc = scopeCanvas.getBoundingClientRect();
-  const v = Math.round(clamp(histDrag.v0 + ((e.clientX - histDrag.x0) / rc.width) * 150, t.min, t.max));
-  eachTarget((ed) => { ed.adj[histDrag.key] = v; });
-  histDrag.label = t.n + ' ' + fmtSigned(v);
-  if (adjTool === histDrag.key) syncAdjust(); else updateChipDots();
+  if (!histDrag) {
+    if (settings.scopeMode === 'vector') { const g = vecGeom(); scopeCanvas.style.cursor = Math.hypot(e.clientX - g.cx, e.clientY - g.cy) < g.R / 2 ? 'move' : 'nesw-resize'; }
+    return;
+  }
+  const vals = {};
+  if (histDrag.mode === 'hist') {
+    const rc = scopeCanvas.getBoundingClientRect();
+    vals[histDrag.keys[0]] = histDrag.v0[histDrag.keys[0]] + ((e.clientX - histDrag.x0) / rc.width) * 150;
+  } else {
+    const dx = (e.clientX - histDrag.x0) / histDrag.R, dy = (e.clientY - histDrag.y0) / histDrag.R; // one radius = 100
+    if (histDrag.mode === 'move') {
+      vals.temperature = histDrag.v0.temperature + (dx * VEC_WARM[0] + dy * VEC_WARM[1]) * 100;
+      vals.tint = histDrag.v0.tint + (dx * VEC_MAGENTA[0] + dy * VEC_MAGENTA[1]) * 100;
+    } else vals[histDrag.keys[0]] = histDrag.v0[histDrag.keys[0]] + (dx * histDrag.dir[0] + dy * histDrag.dir[1]) * 100;
+  }
+  const parts = [];
+  for (const k of histDrag.keys) {
+    const t = TOOLS.find((x) => x.k === k);
+    const v = Math.round(clamp(vals[k], t.min, t.max));
+    eachTarget((ed) => { ed.adj[k] = v; });
+    parts.push(t.n + ' ' + fmtSigned(v));
+  }
+  histDrag.label = parts.join(' · ');
+  if (histDrag.keys.includes(adjTool)) syncAdjust(); else updateChipDots();
   requestRender();
 });
 const histEnd = () => { if (!histDrag) return; histDrag = null; endEdit(); syncAdjust(); updateScopes(); };
@@ -5020,6 +5080,49 @@ function wheelSideways(el, skip) {
 }
 wheelSideways($('strip'), () => settings.stripMode === 'grid');
 ['autoChips', 'filterGrid', 'adjChips', 'aspectChips'].forEach((id) => wheelSideways($(id)));
+
+/* Side lists have no scrollbar: a fast-forward arrow on each side jumps to the other end.
+ * An arrow is only there while a chip on its side is at least half out of view. */
+function sideArrows(el) {
+  const box = document.createElement('div');
+  box.className = 'hs';
+  el.parentNode.insertBefore(box, el);
+  box.appendChild(el);
+  const cs = getComputedStyle(el);
+  box.style.setProperty('--hs-b', (parseFloat(cs.paddingBottom) || 0) + (parseFloat(cs.marginBottom) || 0) + 'px');
+  const mk = (side, path) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'hs-btn ' + side; b.hidden = true;
+    b.title = side === 'l' ? 'To the start' : 'To the end';
+    b.innerHTML = `<svg viewBox="0 0 24 24"><path d="${path}"/></svg>`;
+    b.addEventListener('click', () => el.scrollTo({ left: side === 'l' ? 0 : el.scrollWidth, behavior: REDUCED_MOTION ? 'auto' : 'smooth' }));
+    box.appendChild(b);
+    return b;
+  };
+  const L = mk('l', 'M12 6 6 12l6 6M18 6l-6 6 6 6'), R = mk('r', 'M6 6l6 6-6 6M12 6l6 6-6 6');
+  let queued = false;
+  const update = () => {
+    queued = false;
+    let left = false, right = false;
+    if (el.offsetParent !== null && el.scrollWidth > el.clientWidth + 1) {
+      const r = el.getBoundingClientRect();
+      for (const c of el.children) {
+        if (c.hidden) continue;
+        const q = c.getBoundingClientRect(); if (!q.width) continue;
+        if (r.left - q.left >= q.width / 2) left = true;
+        if (q.right - r.right >= q.width / 2) right = true;
+      }
+    }
+    L.hidden = !left; R.hidden = !right;
+  };
+  const later = () => { if (!queued) { queued = true; requestAnimationFrame(update); } };
+  el.addEventListener('scroll', later, { passive: true });
+  new ResizeObserver(later).observe(el);
+  new MutationObserver(later).observe(el, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'class'] });
+  window.addEventListener('resize', later);
+  later();
+}
+['autoChips', 'adjChips', 'filterGrid', 'fxChips', 'aspectChips'].forEach((id) => sideArrows($(id)));
 
 /* Photo row: row / grid, tile size (Ctrl + wheel, pinch), resizable grid height */
 function applyStrip() {

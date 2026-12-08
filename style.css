@@ -200,7 +200,7 @@ body.dragging #editorView .stage { outline: 2px dashed var(--accent); outline-of
 .tab.active { color: var(--accent); border-bottom-color: var(--accent); }
 .panel { margin-bottom: 12px; }
 
-.chips { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 6px; margin-bottom: 8px; scrollbar-width: thin; }
+.chips { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 6px; margin-bottom: 8px; scrollbar-width: none; }
 .chip {
   flex: 0 0 auto; background: var(--surface); border: 1px solid var(--border); color: var(--text);
   border-radius: 999px; padding: 7px 12px; font-size: 13px; cursor: pointer; white-space: nowrap;
@@ -216,7 +216,7 @@ body.dragging #editorView .stage { outline: 2px dashed var(--accent); outline-of
 canvas.ruler { display: block; width: 100%; height: 54px; touch-action: none; cursor: ew-resize; }
 
 /* Filters */
-.filter-grid { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 8px; margin-bottom: 8px; scrollbar-width: thin; }
+.filter-grid { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 8px; margin-bottom: 8px; scrollbar-width: none; }
 .fcard { flex: 0 0 auto; width: 76px; background: none; border: none; padding: 0; cursor: pointer; color: var(--text); text-align: center; }
 .fcard canvas, .fcard .fimg { width: 76px; height: 76px; border-radius: 10px; display: block; border: 2px solid transparent; background: var(--surface-2); object-fit: cover; }
 .fcard.active canvas { border-color: var(--accent); }
@@ -399,6 +399,22 @@ body.wide .toolbar { flex-wrap: wrap; }
 .cur-pos { flex: 0 0 auto; font-size: 12px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 .strip-wrap.grid-mode .strip-size-hint { flex: 0 0 auto; }
 .paste-more.dim { opacity: 0.5; }
+/* side lists without a scrollbar: a fast-forward arrow on each side */
+.hs { position: relative; display: flow-root; }
+.hs > .chips::-webkit-scrollbar, .hs > .filter-grid::-webkit-scrollbar { display: none; }
+.hs-btn {
+  position: absolute; top: 0; bottom: var(--hs-b, 0px); width: 40px; z-index: 2;
+  display: flex; align-items: center; border: none; padding: 0; cursor: pointer; color: var(--text);
+  background: linear-gradient(to right, var(--hs-bg) 45%, transparent);
+}
+.hs-btn.l { left: 0; justify-content: flex-start; }
+.hs-btn.r { right: 0; justify-content: flex-end; background: linear-gradient(to left, var(--hs-bg) 45%, transparent); }
+.hs-btn[hidden] { display: none; }
+.hs { --hs-bg: var(--bg); }
+.auto-block .hs { --hs-bg: var(--surface); }
+.hs-btn svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 50%; padding: 2px; box-sizing: content-box; }
+.hs-btn:hover svg { color: var(--accent); border-color: var(--accent); }
 .strip-sort { flex: 0 0 auto; width: auto; font-size: 12px; padding: 3px 6px; height: auto; }
 
 /* v0.8.0 — Magic Eraser */
@@ -418,6 +434,7 @@ body.wide .col-right .info-box { margin: 0 0 10px; }
 /* v0.10.0 — scopes, match, clipping, WB picker, photo menu */
 .scope-modes { margin: 0 0 8px; display: flex; }
 .scope-modes button { flex: 1; }
+.vec-ring { display: flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 12px; color: var(--text-secondary); }
 canvas.scope { display: block; width: 100%; height: 150px; background: #0b0b0b; border-radius: 8px; touch-action: none; }
 .scopes-block .tool-hint { margin-top: 6px; }
 #matchBox .ruler-block { background: var(--surface-2); }

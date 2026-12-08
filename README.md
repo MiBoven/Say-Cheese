@@ -57,7 +57,7 @@ All brush tools are in one tab, they share the **brush size** (4–150 px on scr
 
 ### Scopes & white balance (Adjust tab)
 Ideas taken from Lightroom/Camera Raw, Photoshop and DaVinci Resolve:
-- **Scopes** (foldable, remembered): **Histogram** (red/green/blue + brightness, corner triangles light up on clipping) — **drag in it** like in Lightroom: left third = Shadows, middle = Exposure, right third = Highlights; **Waveform** (brightness across the photo); **RGB Parade** (red, green, blue side by side — equal heights on neutral areas = no colour cast); **Vectorscope** (hue and saturation, with the skin-tone line and colour targets)
+- **Scopes** (foldable, remembered): **Histogram** (red/green/blue + brightness, corner triangles light up on clipping) — **drag in it** like in Lightroom: left third = Shadows, middle = Exposure, right third = Highlights; **Waveform** (brightness across the photo); **RGB Parade** (red, green, blue side by side — equal heights on neutral areas = no colour cast); **Vectorscope** (hue and saturation, with the skin-tone line and colour targets) — also **drag in it**: inside the inner circle the colours move with your finger (towards yellow / blue = Temperature, towards magenta / green = Tint), in the outer ring outwards = more colour, inwards = less (Vibrance or Saturation, switch below the scope; Shift takes the other one). Skin tones are drawn peach, a dot marks their middle, and a line at the bottom says whether it lies on the skin-tone line or how many degrees it is too red / magenta or too yellow / green
 - **White balance picker** (like Lightroom's eyedropper): touch the photo and slide to something that should be white or grey — a **loupe** above your finger (beside the mouse pointer) shows the spot magnified with the measured square; let go to pick. Temperature and Tint are set so that spot becomes neutral. The loupe's border turns red outside the photo
 - **Clipping warning** (button on the photo): pure white areas (no detail left) red, pure black areas blue; areas where one colour channel is maxed out light red
 
@@ -109,6 +109,7 @@ All other profiles use the same analysis and only add their own character:
 - **Sort** (menu next to Row/Grid): As loaded · Date ↑/↓ (date taken, else the file's date) · Name A–Z / Z–A (numbers count as numbers). Remembered; new photos are sorted in; saving and the ZIP follow this order
 - **Arrow keys** (desktop): ← / → previous / next photo; in the Grid also ↑ / ↓ to the photo above / below (not while selecting several)
 - The **mouse wheel scrolls sideways** in the photo row (Row view), the Auto chips, the adjustment chips, the filters and the aspect ratios
+- These side lists (not the photo row) have **no scrollbar**: a fast-forward arrow on each side jumps to the other end; it is only shown while a chip on that side is at least half out of view
 - Scrolling lists **bounce a little at their ends**; the page does not scroll on when a list has reached its end
 - **Tap** a photo in the row to edit it
 - **Compare (VS)** in the photo menu marks a photo for comparing (yellow, "VS") — holding the main photo then shows that photo instead of the original; choose it again to unmark
