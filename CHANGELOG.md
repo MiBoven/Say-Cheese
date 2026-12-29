@@ -1,5 +1,8 @@
 # Changelog
 
+### 0.21.1 — 2026-12-29 — Names of pasted images
+- Pasted screenshots and website pictures also get their proper name in browsers set to other languages (German browsers call them `grafik.png`)
+
 ### 0.21.0 — 2026-12-29 — Paste images
 - **Paste images with Ctrl+V / Cmd+V**, on the start screen and while editing: screenshots, pictures copied on a website, and files copied in the file manager (several at once, also ZIPs)
 - Ctrl+V takes what was copied last: an image is added as a photo; after "Copy edits" the edits are pasted as before (copying edits therefore replaces what was in the clipboard)

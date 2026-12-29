@@ -3,7 +3,7 @@
  */
 'use strict';
 
-const APP_VERSION = '0.21.0';
+const APP_VERSION = '0.21.1';
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const clone = (o) => JSON.parse(JSON.stringify(o));
@@ -1872,12 +1872,13 @@ function addTransfer(dt, rename = (f) => f) {
 }
 
 /* ---------- Pasting images (Ctrl+V, or the button on phones) ---------- */
-// Browsers call every copied picture or screenshot "image.png". A picture copied on a website comes with
+// Browsers give every copied picture or screenshot the same name, in their own language ("image.png",
+// "grafik.png"), and the date "just now" — that is how they are recognised. A picture copied on a website comes with
 // HTML that holds its address: take the file name from there, otherwise Pasted_<time>.
-// Copied files keep their name (a real file called image.png has an older date than "just now").
+// Copied files have an older date and keep their name.
 function namePasted(f, html) {
-  if (!/^image\.\w+$/i.test(f.name || '') || Date.now() - f.lastModified > 5000) return f;
-  const ext = f.name.split('.').pop();
+  if (!/^image\//.test(f.type) || Date.now() - f.lastModified > 2000) return f;
+  const ext = (f.name.match(/\.(\w+)$/) || [])[1] || 'png';
   const base = nameFromHtml(html) || 'Pasted_' + stamp(new Date(), '', '-', '');
   return new File([f], `${base}.${ext}`, { type: f.type, lastModified: f.lastModified });
 }
@@ -1901,7 +1902,7 @@ async function addPasted(add) {
 document.addEventListener('paste', (e) => {
   if (e.target.closest && e.target.closest('input:not([type=checkbox]):not([type=range]), textarea')) return; // typing
   const dt = e.clipboardData;
-  if (dt && dt.files.length) { e.preventDefault(); const html = dt.getData('text/html'); addPasted(() => addTransfer(dt, (f) => namePasted(f, html))); }
+  if (dt && dt.files.length) { e.preventDefault(); const html = dt.getData('text/html'); addPasted(() => addTransfer(dt, (f) => (dt.files.length === 1 ? namePasted(f, html) : f))); }
   else if (!$('editorView').hidden) $('pasteBtn').click();
   else toast('No image found in the clipboard');
 });
