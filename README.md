@@ -10,6 +10,7 @@ A privacy-friendly photo editor that runs entirely in your browser. Adjust light
 
 ### Loading photos
 - Tap to choose photos, or drag & drop any image files onto the page (also while editing)
+- **Paste images** with Ctrl+V / Cmd+V (also while editing): screenshots, pictures copied on a website, or files copied in the file manager. If you copied edits last, Ctrl+V pastes those instead. On phones: "Paste image from clipboard" on the start screen, or "Add image from clipboard instead" in the Paste dialog. Copied files keep their name, pictures from a website get the name from their address when it contains one, others (e.g. screenshots) become `Pasted_YYYYMMDD-hhmmss`
 - **ZIP files** with photos can be loaded too (picker, drag & drop, share) — folders inside are flattened, other files skipped. ZIPs of several GB, ZIP64 and Deflate64 (what Windows Explorer uses in large ZIPs) work
 - **Desktop** (mouse): no Photos/Files toggle — the picker accepts photos, ZIPs and `.xmp` files directly; you can also **drag whole folders** (incl. subfolders) onto the page
 - **Photos / Files** toggle (phones): the photo picker is fast, but on Android it hides the real file name and strips GPS; the file browser keeps the name. The Files mode only accepts images and ZIPs (no `*/*`), so Android no longer offers audio recording / asks for the microphone

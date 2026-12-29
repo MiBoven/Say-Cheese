@@ -3,7 +3,7 @@
  */
 'use strict';
 
-const APP_VERSION = '0.20.0';
+const APP_VERSION = '0.21.0';
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const clone = (o) => JSON.parse(JSON.stringify(o));
@@ -1859,16 +1859,68 @@ window.addEventListener('dragleave', () => {
 window.addEventListener('drop', (e) => {
   e.preventDefault(); dragDepth = 0;
   document.body.classList.remove('dragging'); $('drop').classList.remove('drag');
-  const dt = e.dataTransfer;
-  if (!dt) return;
-  // folders (desktop): walk them recursively; plain files otherwise
+  if (e.dataTransfer) addTransfer(e.dataTransfer);
+});
+// Files from a drop or a paste. Folders (desktop): walk them recursively; plain files otherwise
+function addTransfer(dt, rename = (f) => f) {
   const entries = Array.from(dt.items || []).map((it) => (it.webkitGetAsEntry ? it.webkitGetAsEntry() : null)).filter(Boolean);
   if (entries.some((en) => en.isDirectory)) {
     const files = [];
     loadUI('Reading folder…', 0, 0);
     collectEntries(entries, files).then(() => { loadUI(null); if (files.length) addFiles(files); else toast('No photos found in this folder.'); });
-  } else if (dt.files.length) addFiles(dt.files);
+  } else if (dt.files.length) return addFiles(Array.from(dt.files, rename));
+}
+
+/* ---------- Pasting images (Ctrl+V, or the button on phones) ---------- */
+// Browsers call every copied picture or screenshot "image.png". A picture copied on a website comes with
+// HTML that holds its address: take the file name from there, otherwise Pasted_<time>.
+// Copied files keep their name (a real file called image.png has an older date than "just now").
+function namePasted(f, html) {
+  if (!/^image\.\w+$/i.test(f.name || '') || Date.now() - f.lastModified > 5000) return f;
+  const ext = f.name.split('.').pop();
+  const base = nameFromHtml(html) || 'Pasted_' + stamp(new Date(), '', '-', '');
+  return new File([f], `${base}.${ext}`, { type: f.type, lastModified: f.lastModified });
+}
+function nameFromHtml(html) {
+  try {
+    const img = new DOMParser().parseFromString(html || '', 'text/html').querySelector('img[src]');
+    const url = new URL(img.getAttribute('src'));
+    if (!/^(https?|file):$/.test(url.protocol)) return '';
+    const file = decodeURIComponent(url.pathname.split('/').pop());
+    return IMAGE_EXT.test(file) ? file.replace(IMAGE_EXT, '').replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').trim().slice(0, 120) : '';
+  } catch (e) { return ''; } // no picture address
+}
+// In the editor the new photo can be outside the visible part of the row: say that it arrived
+async function addPasted(add) {
+  const inEditor = !$('editorView').hidden, before = items.length;
+  await add();
+  const n = items.length - before;
+  if (inEditor && n > 0) toast(n === 1 ? 'Photo added from the clipboard' : `${n} photos added from the clipboard`);
+}
+// Ctrl+V: whatever was copied last — images/files are added as photos, otherwise the copied edits are pasted
+document.addEventListener('paste', (e) => {
+  if (e.target.closest && e.target.closest('input:not([type=checkbox]):not([type=range]), textarea')) return; // typing
+  const dt = e.clipboardData;
+  if (dt && dt.files.length) { e.preventDefault(); const html = dt.getData('text/html'); addPasted(() => addTransfer(dt, (f) => namePasted(f, html))); }
+  else if (!$('editorView').hidden) $('pasteBtn').click();
+  else toast('No image found in the clipboard');
 });
+// Phones have no Ctrl+V: the buttons read the clipboard directly (the browser may ask for permission)
+async function pasteImageFromClipboard() {
+  if (!navigator.clipboard || !navigator.clipboard.read) { toast("This browser can't paste images. Please choose the photo as a file.", 4000); return; }
+  const files = [];
+  try {
+    for (const it of await navigator.clipboard.read()) {
+      const type = it.types.find((t) => t.startsWith('image/'));
+      if (!type) continue;
+      const html = it.types.includes('text/html') ? await it.getType('text/html').then((b) => b.text()).catch(() => '') : '';
+      files.push(namePasted(new File([await it.getType(type)], 'image.' + type.slice(6).replace(/\W.*$/, ''), { type }), html));
+    }
+  } catch (e) { toast("The clipboard can't be read — not allowed, or it is empty.", 4000); return; }
+  if (files.length) await addPasted(() => addFiles(files)); else toast('No image found in the clipboard');
+}
+$('pasteImgBtn').addEventListener('click', pasteImageFromClipboard);
+$('pasteImgEditorBtn').addEventListener('click', () => { closeModal('pasteModal'); pasteImageFromClipboard(); });
 async function collectEntries(entries, out, depth = 0) {
   for (const en of entries) {
     if (en.isFile) {
@@ -2742,16 +2794,24 @@ function afterEditChange(touched) {
 /* =========================================================
  * Copy / paste edits
  * ======================================================= */
-$('copyBtn').addEventListener('click', () => {
+$('copyBtn').addEventListener('click', (e) => {
   const it = cur(); if (!it) return;
   clipboard = clone(it.edits);
   try { localStorage.setItem('cheese-clipboard', JSON.stringify(clipboard)); } catch (e) { /* ignore */ }
+  // Replace an image still in the system clipboard, so that Ctrl+V pastes these edits.
+  // Ctrl+C with marked text: the browser copies that text itself.
+  if (navigator.clipboard && navigator.clipboard.writeText && (e.isTrusted || !String(getSelection()))) {
+    navigator.clipboard.writeText('Say Cheese edits').catch(() => { /* not allowed: ignore */ });
+  }
   toast('Edits copied');
 });
 let pasteScope = 'one';
 segment($('pasteScope'), 'scope', (s) => { pasteScope = s; });
 $('pasteBtn').addEventListener('click', () => {
-  if (!clipboard) { toast('Copy the edits of a photo first'); return; }
+  if (!clipboard) {
+    if (IS_DESKTOP) toast('Copy an image or the edits of a photo first'); else pasteImageFromClipboard();
+    return;
+  }
   pasteScope = items.length < 2 ? 'one' : selMode ? 'sel' : pasteScope === 'sel' ? 'one' : pasteScope;
   $('pasteSelBtn').hidden = !selMode;
   $('pasteSelBtn').textContent = `Selected (${selected.size})`;
@@ -4933,7 +4993,6 @@ document.addEventListener('keydown', (e) => {
   if (mod && e.key.toLowerCase() === 'z' && !e.shiftKey) { e.preventDefault(); $('undoBtn').click(); }
   else if (mod && (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey))) { e.preventDefault(); $('redoBtn').click(); }
   else if (mod && e.key.toLowerCase() === 'c') { $('copyBtn').click(); }
-  else if (mod && e.key.toLowerCase() === 'v') { $('pasteBtn').click(); }
   else if (e.key === 'Escape' && selMode && !document.querySelector('.modal-bg:not([hidden])')) endSelect();
   else if (!mod && !e.altKey && /^Arrow(Left|Right|Up|Down)$/.test(e.key) && !selMode && !document.querySelector('.modal-bg:not([hidden])') && !e.target.closest('.strip-sort')) { if (stepPhoto(e.key)) e.preventDefault(); }
   else if (e.key === ' ' && !e.repeat) { e.preventDefault(); if (tab === 'magic') spaceDown = true; else showAlt(); }
@@ -5018,6 +5077,7 @@ updateHistoryButtons();
 const isDesktop = window.matchMedia && matchMedia('(hover: hover) and (pointer: fine)').matches;
 if (isDesktop) {
   $('sourceToggle').hidden = true; $('sourceHint').hidden = true;
+  $('pasteImgBtn').hidden = true; $('pasteHint').hidden = false;
   fileInput.accept = 'image/*,.zip,application/zip,application/x-zip-compressed,.xmp';
   $('drop').querySelector('p').innerHTML = '<strong>Click to choose photos</strong><br>or drag photos, folders or ZIP files here';
 }

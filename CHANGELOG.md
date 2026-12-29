@@ -1,5 +1,11 @@
 # Changelog
 
+### 0.21.0 — 2026-12-29 — Paste images
+- **Paste images with Ctrl+V / Cmd+V**, on the start screen and while editing: screenshots, pictures copied on a website, and files copied in the file manager (several at once, also ZIPs)
+- Ctrl+V takes what was copied last: an image is added as a photo; after "Copy edits" the edits are pasted as before (copying edits therefore replaces what was in the clipboard)
+- **Phones**: "Paste image from clipboard" on the start screen, and "Add image from clipboard instead" in the Paste dialog while editing
+- File names: copied files keep theirs, pictures copied on a website get the name from their address when it contains one; others (e.g. screenshots) are called `Pasted_YYYYMMDD-hhmmss`
+
 ### 0.20.0 — 2026-12-08 — Colour in the Vectorscope, arrows instead of scrollbars
 - **Vectorscope you can drag**, like the Histogram: inside the inner circle the colours move with your finger — towards yellow / blue changes Temperature, towards magenta / green Tint; in the outer ring outwards gives more colour, inwards less (Vibrance or Saturation, switch below the scope; Shift takes the other one)
 - **Skin tones in the Vectorscope**: drawn peach, with a dot for their middle and a note at the bottom: "on the line" or how many degrees too red / magenta or too yellow / green

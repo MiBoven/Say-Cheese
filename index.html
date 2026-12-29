@@ -61,6 +61,8 @@
   <div class="drop" id="drop">
     <p><strong>Tap to choose photos</strong><br>or drag and drop them here — ZIP files work too</p>
   </div>
+  <button type="button" class="btn ghost" id="pasteImgBtn">Paste image from clipboard</button>
+  <p class="hint-center" id="pasteHint" hidden>Or paste a copied image or files with Ctrl+V / Cmd+V.</p>
   <p class="hint-center">Everything happens on your device. Nothing is uploaded.</p>
 </section>
 
@@ -324,7 +326,7 @@
   </div>
 </section>
 
-<footer>Say Cheese · <span class="ver">v0.20.0</span></footer>
+<footer>Say Cheese · <span class="ver">v0.21.0</span></footer>
 
 <!-- ============ Modals ============ -->
 <div class="modal-bg" id="pasteModal" hidden>
@@ -349,6 +351,7 @@
       <button class="btn ghost" data-close>Cancel</button>
       <button class="btn" id="pasteApply">Paste</button>
     </div>
+    <button class="btn ghost small paste-img" id="pasteImgEditorBtn">Add image from clipboard instead</button>
   </div>
 </div>
 
@@ -402,7 +405,7 @@
   <div class="modal about">
     <img src="/icons/logo-512.png" alt="" class="about-logo">
     <h2>Say Cheese</h2>
-    <p class="modal-sub">For someone you like to please · <span class="ver">v0.20.0</span></p>
+    <p class="modal-sub">For someone you like to please · <span class="ver">v0.21.0</span></p>
     <p>Edit photos right in your browser: light, color, filters, crop and straighten, copy edits to other photos and save them all at once.</p>
     <p>Press and hold the photo to see the original — or the photo you picked in the row below for comparing. Pinch, scroll or double-tap to zoom in.</p>
     <p class="small">Privacy: everything runs on your device. No photo is uploaded, no tracking. Your last sessions are stored only in this browser.</p>
